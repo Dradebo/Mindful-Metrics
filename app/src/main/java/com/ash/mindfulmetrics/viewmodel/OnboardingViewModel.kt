@@ -7,8 +7,7 @@ import android.provider.MediaStore
 import android.provider.Telephony
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.Room
-import com.ash.mindfulmetrics.data.AppDatabase
+import com.ash.mindfulmetrics.data.DatabaseProvider
 import com.ash.mindfulmetrics.data.model.*
 import com.ash.mindfulmetrics.data.repository.DashboardRepository
 import com.ash.mindfulmetrics.ui.onboarding.SmsMessage
@@ -23,17 +22,25 @@ import java.util.regex.Pattern
 
 class OnboardingViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val db = Room.databaseBuilder(
-        application,
-        AppDatabase::class.java,
-        "mindful-metrics-db"
-    ).fallbackToDestructiveMigration().build()
+    private val db = DatabaseProvider.getDatabase(application)
 
     private val onboardingDao = db.onboardingDao()
-    private val smsTransactionDao = db.smsTransactionDao()
     private val dailyImageCountDao = db.dailyImageCountDao()
-    private val appUsageStatDao = db.appUsageStatDao()
     private val dashboardRepository = DashboardRepository(application, db)
+
+    fun addSmsTemplate(template: SmsTemplate) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                onboardingDao.insertSmsTemplate(template)
+
+                // Update onboarding state
+                val currentState = onboardingDao.getOnboardingState() ?: OnboardingState()
+                onboardingDao.updateOnboardingState(
+                    currentState.copy(smsTemplateConfigured = true)
+                )
+            }
+        }
+    }
 
     fun processSmsTemplate(message: SmsMessage) {
         viewModelScope.launch {
@@ -42,8 +49,8 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
                 val template = analyzeSmsMessage(message)
                 onboardingDao.insertSmsTemplate(template)
 
-                // Now scan all SMS messages using this template
-                scanAllSmsMessages(template)
+                // Parse SMS transactions using repository
+                dashboardRepository.manualRefreshSmsData()
 
                 // Update onboarding state
                 val currentState = onboardingDao.getOnboardingState() ?: OnboardingState()
@@ -61,8 +68,8 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
                 val template = createSmsTemplateFromUserPattern(message, patternInfo)
                 onboardingDao.insertSmsTemplate(template)
 
-                // Now scan all SMS messages using this template
-                scanAllSmsMessages(template)
+                // Parse SMS transactions using repository
+                dashboardRepository.manualRefreshSmsData()
 
                 // Update onboarding state
                 val currentState = onboardingDao.getOnboardingState() ?: OnboardingState()
@@ -202,92 +209,9 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
         return null
     }
 
-    private suspend fun scanAllSmsMessages(template: SmsTemplate) {
-        val context = getApplication<Application>()
-        val cursor = context.contentResolver.query(
-            Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.BODY,
-                Telephony.Sms.DATE
-            ),
-            null,
-            null,
-            "${Telephony.Sms.DATE} DESC"
-        )
-
-        cursor?.use {
-            val addressIndex = it.getColumnIndex(Telephony.Sms.ADDRESS)
-            val bodyIndex = it.getColumnIndex(Telephony.Sms.BODY)
-            val dateIndex = it.getColumnIndex(Telephony.Sms.DATE)
-
-            while (it.moveToNext()) {
-                val body = it.getString(bodyIndex)
-                val sender = it.getString(addressIndex)
-                val timestamp = it.getLong(dateIndex)
-
-                // Check if message matches template pattern
-                if (sender == template.sender || isMessageSimilar(body, template)) {
-                    val amount = extractAmount(body, template.amountPattern)
-                    if (amount != null) {
-                        val transactionType = determineTransactionType(body)
-
-                        try {
-                            smsTransactionDao.insertSmsTransaction(
-                                SmsTransaction(
-                                    sender = sender,
-                                    amount = amount,
-                                    type = transactionType,
-                                    timestamp = timestamp
-                                )
-                            )
-                        } catch (e: Exception) {
-                            // Handle duplicate transactions gracefully
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun isMessageSimilar(body: String, template: SmsTemplate): Boolean {
-        // Simple similarity check - you could make this more sophisticated
-        val templateWords = template.originalMessage.lowercase().split("\\s+".toRegex())
-        val bodyWords = body.lowercase().split("\\s+".toRegex())
-
-        val commonWords = templateWords.intersect(bodyWords.toSet())
-        return commonWords.size >= templateWords.size * 0.3 // 30% similarity threshold
-    }
-
-    private fun extractAmount(body: String, pattern: String): Double? {
-        try {
-            val regex = Pattern.compile(pattern, Pattern.CASE_INSENSITIVE)
-            val matcher = regex.matcher(body)
-            if (matcher.find()) {
-                // Try to extract amount from groups
-                for (i in matcher.groupCount() downTo 1) {
-                    val group = matcher.group(i)?.replace(",", "")
-                    val amount = group?.toDoubleOrNull()
-                    if (amount != null && amount > 0) {
-                        return amount
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // Handle regex errors
-        }
-        return null
-    }
-
-    private fun determineTransactionType(body: String): String {
-        return when {
-            body.contains("paid", ignoreCase = true) -> "spent"
-            body.contains("sent", ignoreCase = true) -> "spent"
-            body.contains("received", ignoreCase = true) -> "received"
-            body.contains("deposit", ignoreCase = true) -> "received"
-            else -> "spent" // Default assumption
-        }
-    }
+    // Removed scanAllSmsMessages() and duplicate helper functions
+    // All SMS parsing is now handled by DashboardRepository.parseAndSaveSmsTransactions()
+    // This simplifies the architecture and eliminates duplicate code
 
     fun addTrackedApp(app: TrackedApp) {
         viewModelScope.launch {
@@ -321,24 +245,7 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
                 endTime
             )
 
-            usageStatsList.filter { it.packageName in packageNames && it.totalTimeInForeground > 0 }
-                .forEach { usageStat ->
-                    val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                        .format(Date(usageStat.firstTimeStamp))
-
-                    try {
-                        appUsageStatDao.insertAppUsageStat(
-                            AppUsageStat(
-                                appPackageName = usageStat.packageName,
-                                totalForegroundTimeMs = usageStat.totalTimeInForeground,
-                                date = date,
-                                timestamp = usageStat.firstTimeStamp
-                            )
-                        )
-                    } catch (e: Exception) {
-                        // Handle duplicates
-                    }
-                }
+            // Data will be processed by AppUsageService.collectAndSaveUsageAnalytics() on next sync
         } catch (e: Exception) {
             // Handle permission or other errors
         }

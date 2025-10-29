@@ -24,6 +24,9 @@ interface OnboardingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSmsTemplate(template: SmsTemplate)
 
+    @Delete
+    suspend fun deleteSmsTemplate(template: SmsTemplate)
+
     @Query("SELECT * FROM tracked_apps WHERE isSelected = 1 ORDER BY appName ASC")
     fun getSelectedApps(): Flow<List<TrackedApp>>
 
@@ -39,6 +42,9 @@ interface OnboardingDao {
     @Update
     suspend fun updateTrackedApp(app: TrackedApp)
 
+    @Delete
+    suspend fun deleteTrackedApp(app: TrackedApp)
+
     @Query("SELECT * FROM tracked_folders WHERE isSelected = 1 ORDER BY displayName ASC")
     fun getSelectedFolders(): Flow<List<TrackedFolder>>
 
@@ -50,4 +56,7 @@ interface OnboardingDao {
 
     @Update
     suspend fun updateTrackedFolder(folder: TrackedFolder)
+
+    @Delete
+    suspend fun deleteTrackedFolder(folder: TrackedFolder)
 }

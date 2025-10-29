@@ -18,13 +18,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.ash.mindfulmetrics.data.model.AppUsageStat
 import com.ash.mindfulmetrics.data.service.EnhancedAppUsage
 import com.ash.mindfulmetrics.data.service.CategoryBreakdown
 import com.ash.mindfulmetrics.data.service.ProductivityInsights
 import com.ash.mindfulmetrics.viewmodel.DashboardViewModel
 import java.text.SimpleDateFormat
 import java.util.*
+import ir.ehsannarmani.compose_charts.LineChart
+import ir.ehsannarmani.compose_charts.models.Line
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,14 +46,28 @@ fun AppUsageAnalysisScreen(
 
     // Load enhanced usage data
     LaunchedEffect(Unit) {
-        try {
-            detailedUsage = dashboardViewModel.getDetailedAppUsage(todayDate)
-            categoryBreakdown = dashboardViewModel.getCategoryBreakdown(todayDate)
-            productivityInsights = dashboardViewModel.getProductivityInsights(todayDate)
-        } catch (e: Exception) {
-            // Handle error gracefully
-        } finally {
-            isLoading = false
+        withContext(Dispatchers.IO) {
+            try {
+                detailedUsage = dashboardViewModel.getDetailedAppUsage(todayDate)
+                categoryBreakdown = dashboardViewModel.getCategoryBreakdown(todayDate)
+                productivityInsights = dashboardViewModel.getProductivityInsights(todayDate)
+
+                // If no app usage data exists, trigger a refresh
+                if (detailedUsage.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        dashboardViewModel.manualRefreshAppUsage()
+                    }
+                    // Reload after refresh
+                    kotlinx.coroutines.delay(2000)
+                    detailedUsage = dashboardViewModel.getDetailedAppUsage(todayDate)
+                    categoryBreakdown = dashboardViewModel.getCategoryBreakdown(todayDate)
+                    productivityInsights = dashboardViewModel.getProductivityInsights(todayDate)
+                }
+            } catch (e: Exception) {
+                // Handle error gracefully
+            } finally {
+                isLoading = false
+            }
         }
     }
 
@@ -92,6 +111,13 @@ fun AppUsageAnalysisScreen(
                 if (categoryBreakdown.isNotEmpty()) {
                     item {
                         CategoryBreakdownCard(categories = categoryBreakdown, dashboardViewModel = dashboardViewModel)
+                    }
+                }
+
+                // App Usage Chart
+                if (detailedUsage.isNotEmpty()) {
+                    item {
+                        AppUsageChart(appUsage = detailedUsage.take(5))
                     }
                 }
 
@@ -415,6 +441,57 @@ private fun NoUsageDataCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun AppUsageChart(appUsage: List<EnhancedAppUsage>) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Top Apps Usage",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val chartData = appUsage.map { it.totalForegroundTimeMs.toDouble() / (1000 * 60) } // Convert to minutes
+
+            if (chartData.any { it > 0 }) {
+                LineChart(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp),
+                    data = listOf(
+                        Line(
+                            label = "Usage Time (minutes)",
+                            values = chartData,
+                            color = SolidColor(MaterialTheme.colorScheme.primary)
+                        )
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    appUsage.take(3).forEach { app ->
+                        Text(
+                            text = app.appName.take(8) + if (app.appName.length > 8) "..." else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "No app usage data for visualization",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

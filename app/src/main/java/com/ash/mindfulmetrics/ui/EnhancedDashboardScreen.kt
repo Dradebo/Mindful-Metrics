@@ -25,8 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.ash.mindfulmetrics.data.model.AppUsageStat
-import com.ash.mindfulmetrics.data.model.GoalType
+import com.ash.mindfulmetrics.data.model.AppUsageAnalytics
 import com.ash.mindfulmetrics.ui.theme.*
 import com.ash.mindfulmetrics.viewmodel.DashboardViewModel
 import ir.ehsannarmani.compose_charts.LineChart
@@ -42,12 +41,11 @@ fun EnhancedDashboardScreen(
     onMediaAnalysisClick: () -> Unit = {},
     dashboardViewModel: DashboardViewModel = viewModel()
 ) {
-    val totalSpentToday by dashboardViewModel.totalSpentToday.collectAsState()
-    val totalSpentThisWeek by dashboardViewModel.totalSpentThisWeek.collectAsState()
+    val todayFinancials by dashboardViewModel.todayFinancials.collectAsState()
+    val weekFinancials by dashboardViewModel.weekFinancials.collectAsState()
     val newImageCountToday by dashboardViewModel.newImageCountToday.collectAsState()
-    val appUsageStatsToday by dashboardViewModel.appUsageStatsToday.collectAsState()
-    val weeklySpendingGoal by dashboardViewModel.weeklySpendingGoal.collectAsState()
-    val dailySpendingGoal by dashboardViewModel.dailySpendingGoal.collectAsState()
+    val appUsageAnalytics by dashboardViewModel.appUsageAnalytics.collectAsState()
+    val trackedApps by dashboardViewModel.trackedApps.collectAsState()
 
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -60,7 +58,7 @@ fun EnhancedDashboardScreen(
     )
 
     // Auto stop refreshing after data loads
-    LaunchedEffect(totalSpentToday, newImageCountToday, appUsageStatsToday) {
+    LaunchedEffect(todayFinancials, newImageCountToday, appUsageAnalytics) {
         if (isRefreshing) {
             delay(1000) // Show refresh animation briefly
             isRefreshing = false
@@ -86,11 +84,11 @@ fun EnhancedDashboardScreen(
             // Spending Card
             item {
                 SpendingMetricsCard(
-                    todayAmount = totalSpentToday ?: 0.0,
-                    weekAmount = totalSpentThisWeek ?: 0.0,
-                    dailyGoal = dailySpendingGoal?.targetValue ?: 700.0,
-                    weeklyGoal = weeklySpendingGoal?.targetValue ?: 5000.0,
-                    onRefresh = { dashboardViewModel.manualRefreshSmsData() },
+                    todaySpent = todayFinancials?.totalExpenses ?: 0.0,
+                    weekSpent = weekFinancials?.totalExpenses ?: 0.0,
+                    todayReceived = todayFinancials?.totalIncome ?: 0.0,
+                    weekReceived = weekFinancials?.totalIncome ?: 0.0,
+                onRefresh = { dashboardViewModel.refreshFinancialData() },
                     onClick = onSpendingAnalysisClick
                 )
             }
@@ -98,7 +96,8 @@ fun EnhancedDashboardScreen(
             // App Usage Card
             item {
                 AppUsageMetricsCard(
-                    appUsageStats = appUsageStatsToday,
+                    appUsageAnalytics = appUsageAnalytics,
+                    trackedApps = trackedApps,
                     onRefresh = { dashboardViewModel.manualRefreshAppUsage() },
                     onClick = onAppUsageAnalysisClick
                 )
@@ -169,15 +168,15 @@ private fun DashboardHeader() {
 
 @Composable
 private fun SpendingMetricsCard(
-    todayAmount: Double,
-    weekAmount: Double,
-    dailyGoal: Double,
-    weeklyGoal: Double,
+    todaySpent: Double,
+    weekSpent: Double,
+    todayReceived: Double,
+    weekReceived: Double,
     onRefresh: () -> Unit,
     onClick: () -> Unit
 ) {
     ClickableMetricCard(
-        title = "Spending Analysis",
+        title = "Money Tracking",
         icon = Icons.Default.ShoppingCart,
         color = MindfulPrimary,
         onActionClick = onRefresh,
@@ -185,28 +184,71 @@ private fun SpendingMetricsCard(
         onClick = onClick
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            // Today spending
-            MetricRow(
-                label = "Today",
-                value = "UGX ${String.format("%.0f", todayAmount)}"
+            // Today's transactions
+            Text(
+                text = "Today",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Week spending
             MetricRow(
-                label = "This Week",
-                value = "UGX ${String.format("%.0f", weekAmount)}"
+                label = "💸 Money Out (Spent)",
+                value = "UGX ${String.format("%.0f", todaySpent)}"
             )
 
-            // Weekly average
-            val weeklyAverage = if (weekAmount > 0) weekAmount / 7 else 0.0
             MetricRow(
-                label = "Daily Average (7 days)",
-                value = "UGX ${String.format("%.0f", weeklyAverage)}"
+                label = "💰 Money In (Received)",
+                value = "UGX ${String.format("%.0f", todayReceived)}"
+            )
+
+            val todayNet = todayReceived - todaySpent
+            val todayNetColor = when {
+                todayNet > 0 -> Color(0xFF4CAF50) // Green for positive
+                todayNet < 0 -> Color(0xFFF44336) // Red for negative
+                else -> MaterialTheme.colorScheme.onSurface // Neutral for zero
+            }
+            MetricRow(
+                label = "📊 Net Today",
+                value = "UGX ${String.format("%.0f", todayNet)}",
+                valueColor = todayNetColor
+            )
+
+            Divider(modifier = Modifier.padding(vertical = 8.dp))
+
+            // This week's transactions
+            Text(
+                text = "This Week",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            MetricRow(
+                label = "💸 Money Out (Spent)",
+                value = "UGX ${String.format("%.0f", weekSpent)}"
+            )
+
+            MetricRow(
+                label = "💰 Money In (Received)",
+                value = "UGX ${String.format("%.0f", weekReceived)}"
+            )
+
+            val weekNet = weekReceived - weekSpent
+            val weekNetColor = when {
+                weekNet > 0 -> Color(0xFF4CAF50) // Green for positive
+                weekNet < 0 -> Color(0xFFF44336) // Red for negative
+                else -> MaterialTheme.colorScheme.onSurface // Neutral for zero
+            }
+            MetricRow(
+                label = "📊 Net This Week",
+                value = "UGX ${String.format("%.0f", weekNet)}",
+                valueColor = weekNetColor
             )
 
             // Behavioral insight
             Text(
-                text = "Tap to see spending patterns →",
+                text = "Tap to see detailed financial analysis →",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -216,11 +258,15 @@ private fun SpendingMetricsCard(
 
 @Composable
 private fun AppUsageMetricsCard(
-    appUsageStats: List<AppUsageStat>,
+    appUsageAnalytics: List<com.ash.mindfulmetrics.data.model.AppUsageAnalytics>,
+    trackedApps: List<com.ash.mindfulmetrics.data.model.TrackedApp>,
     onRefresh: () -> Unit,
     onClick: () -> Unit
 ) {
-    val totalTime = appUsageStats.sumOf { it.totalForegroundTimeMs }
+    val totalTime = appUsageAnalytics.sumOf { it.totalForegroundTimeMs }
+
+    // Create map of package names to usage analytics for quick lookup
+    val usageMap = appUsageAnalytics.associateBy { it.packageName }
 
     ClickableMetricCard(
         title = "App Usage Analysis",
@@ -230,9 +276,9 @@ private fun AppUsageMetricsCard(
         actionIcon = Icons.Default.Refresh,
         onClick = onClick
     ) {
-        if (appUsageStats.isEmpty()) {
+        if (trackedApps.isEmpty()) {
             Text(
-                text = "No app usage data for today",
+                text = "No apps being tracked. Configure in Settings.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -241,23 +287,51 @@ private fun AppUsageMetricsCard(
                 // Total screen time summary
                 MetricRow(
                     label = "Total Screen Time",
-                    value = formatMillisecondsToHoursMinutes(totalTime)
+                    value = if (totalTime > 0) formatMillisecondsToHoursMinutes(totalTime) else "0h 0m"
                 )
 
-                // Top 2 apps
-                appUsageStats.take(2).forEach { stat ->
-                    val appName = stat.appPackageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
-                    val timeFormatted = formatMillisecondsToHoursMinutes(stat.totalForegroundTimeMs)
+                Divider(modifier = Modifier.padding(vertical = 4.dp))
 
-                    MetricRow(
-                        label = appName,
-                        value = timeFormatted
-                    )
+                // Show all tracked apps with actual data or placeholders
+                trackedApps.filter { it.isSelected }.take(5).forEach { trackedApp ->
+                    val stat = usageMap[trackedApp.packageName]
+                    val appName = trackedApp.appName
+                    val timeFormatted = if (stat != null) {
+                        formatMillisecondsToHoursMinutes(stat.totalForegroundTimeMs)
+                    } else {
+                        "No usage today"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = appName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (stat != null) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
+                        )
+                        Text(
+                            text = timeFormatted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (stat != null) FontWeight.Medium else FontWeight.Normal,
+                            color = if (stat != null) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
+                        )
+                    }
                 }
 
-                if (appUsageStats.size > 2) {
+                if (trackedApps.filter { it.isSelected }.size > 5) {
                     Text(
-                        text = "Tap to see all ${appUsageStats.size} apps →",
+                        text = "Tap to see all ${trackedApps.filter { it.isSelected }.size} tracked apps →",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -376,7 +450,8 @@ private fun ClickableMetricCard(
 @Composable
 private fun MetricRow(
     label: String,
-    value: String
+    value: String,
+    valueColor: Color? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -391,7 +466,8 @@ private fun MetricRow(
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            color = valueColor ?: MaterialTheme.colorScheme.onSurface
         )
     }
 }

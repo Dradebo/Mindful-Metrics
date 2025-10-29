@@ -35,48 +35,60 @@ fun FolderSelectionScreen(
     var selectedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    // Scan for photo folders
+    // Scan for photo folders comprehensively
     LaunchedEffect(Unit) {
         val folders = mutableListOf<PhotoFolder>()
 
-        // Common photo directories
-        val commonPaths = listOf(
-            "${Environment.getExternalStorageDirectory()}/DCIM/Camera",
-            "${Environment.getExternalStorageDirectory()}/Pictures",
-            "${Environment.getExternalStorageDirectory()}/Pictures/Instagram",
-            "${Environment.getExternalStorageDirectory()}/Pictures/Screenshots",
-            "${Environment.getExternalStorageDirectory()}/Pictures/WhatsApp Images",
-            "${Environment.getExternalStorageDirectory()}/Pictures/Facebook",
-            "${Environment.getExternalStorageDirectory()}/Download",
-            "${Environment.getExternalStorageDirectory()}/Downloads"
-        )
+        fun scanDirectory(directory: File, maxDepth: Int = 2, currentDepth: Int = 0) {
+            if (currentDepth > maxDepth || !directory.exists() || !directory.isDirectory) return
 
-        commonPaths.forEach { path ->
-            val folder = File(path)
-            if (folder.exists() && folder.isDirectory) {
-                val imageFiles = folder.listFiles { file ->
-                    file.name.lowercase().let {
+            try {
+                val imageFiles = directory.listFiles { file ->
+                    file.isFile && file.name.lowercase().let {
                         it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") ||
-                        it.endsWith(".gif") || it.endsWith(".bmp") || it.endsWith(".webp")
+                        it.endsWith(".gif") || it.endsWith(".bmp") || it.endsWith(".webp") ||
+                        it.endsWith(".heic") || it.endsWith(".heif")
                     }
                 }?.size ?: 0
 
                 if (imageFiles > 0) {
                     folders.add(
                         PhotoFolder(
-                            path = path,
-                            displayName = folder.name,
+                            path = directory.absolutePath,
+                            displayName = if (currentDepth == 0) directory.name else "${directory.parentFile?.name}/${directory.name}",
                             fileCount = imageFiles
                         )
                     )
                 }
+
+                // Recursively scan subdirectories
+                directory.listFiles { file -> file.isDirectory }?.forEach { subDir ->
+                    scanDirectory(subDir, maxDepth, currentDepth + 1)
+                }
+            } catch (e: SecurityException) {
+                // Skip directories we don't have permission to access
             }
         }
 
-        photoFolders = folders.sortedByDescending { it.fileCount }
+        // Scan major directories
+        val rootDirs = listOf(
+            File(Environment.getExternalStorageDirectory(), "DCIM"),
+            File(Environment.getExternalStorageDirectory(), "Pictures"),
+            File(Environment.getExternalStorageDirectory(), "Download"),
+            File(Environment.getExternalStorageDirectory(), "Downloads"),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
+        ).filterNotNull()
 
-        // Pre-select folders with significant image counts
-        selectedFolders = folders.filter { it.fileCount > 10 }.map { it.path }.toSet()
+        rootDirs.forEach { dir ->
+            scanDirectory(dir)
+        }
+
+        // Remove duplicates and sort by file count
+        photoFolders = folders.distinctBy { it.path }.sortedByDescending { it.fileCount }
+
+        // Pre-select folders with significant image counts (more than 5 images)
+        selectedFolders = folders.filter { it.fileCount > 5 }.map { it.path }.toSet()
 
         isLoading = false
     }

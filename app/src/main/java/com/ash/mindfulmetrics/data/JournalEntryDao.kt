@@ -62,8 +62,8 @@ interface JournalEntryDao {
             COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0) as totalIncome
         FROM accounts a
         LEFT JOIN journal_entries je ON (je.debitAccountId = a.id OR je.creditAccountId = a.id)
+            AND je.transactionDate >= :startDate AND je.transactionDate <= :endDate
         WHERE a.accountType = 'INCOME' AND a.isActive = 1
-        AND je.transactionDate >= :startDate AND je.transactionDate <= :endDate
     """)
     suspend fun getTotalIncomeForPeriod(startDate: Long, endDate: Long): Double
 
@@ -73,8 +73,8 @@ interface JournalEntryDao {
             COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0) as totalExpenses
         FROM accounts a
         LEFT JOIN journal_entries je ON (je.debitAccountId = a.id OR je.creditAccountId = a.id)
+            AND je.transactionDate >= :startDate AND je.transactionDate <= :endDate
         WHERE a.accountType = 'EXPENSE' AND a.isActive = 1
-        AND je.transactionDate >= :startDate AND je.transactionDate <= :endDate
     """)
     suspend fun getTotalExpensesForPeriod(startDate: Long, endDate: Long): Double
 }

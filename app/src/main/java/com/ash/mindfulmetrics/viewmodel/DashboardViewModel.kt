@@ -3,11 +3,8 @@ package com.ash.mindfulmetrics.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.Room
-import com.ash.mindfulmetrics.data.AppDatabase
-import com.ash.mindfulmetrics.data.model.AppUsageStat
-import com.ash.mindfulmetrics.data.model.UserGoal
-import com.ash.mindfulmetrics.data.model.GoalType
+import com.ash.mindfulmetrics.data.DatabaseProvider
+import com.ash.mindfulmetrics.data.model.AppUsageAnalytics
 import com.ash.mindfulmetrics.data.repository.DashboardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,82 +16,36 @@ import java.util.*
 
 class DashboardViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val db = Room.databaseBuilder(
-        application,
-        AppDatabase::class.java,
-        "mindful-metrics-db"
-    ).fallbackToDestructiveMigration().build()
+    private val db = DatabaseProvider.getDatabase(application)
 
     private val repository = DashboardRepository(application, db)
-    private val userGoalDao = db.userGoalDao()
     private val onboardingDao = db.onboardingDao()
-    private val smsTransactionDao = db.smsTransactionDao()
     private val dailyImageCountDao = db.dailyImageCountDao()
-    private val appUsageStatDao = db.appUsageStatDao()
 
-    private val _totalSpentToday = MutableStateFlow<Double?>(null)
-    val totalSpentToday: StateFlow<Double?> = _totalSpentToday
+    // Use simplified TransactionSummary from AccountingService for financial data
+    private val _todayFinancials = MutableStateFlow<com.ash.mindfulmetrics.data.service.TransactionSummary?>(null)
+    val todayFinancials: StateFlow<com.ash.mindfulmetrics.data.service.TransactionSummary?> = _todayFinancials
 
-    private val _totalSpentThisWeek = MutableStateFlow<Double?>(null)
-    val totalSpentThisWeek: StateFlow<Double?> = _totalSpentThisWeek
+    private val _weekFinancials = MutableStateFlow<com.ash.mindfulmetrics.data.service.TransactionSummary?>(null)
+    val weekFinancials: StateFlow<com.ash.mindfulmetrics.data.service.TransactionSummary?> = _weekFinancials
 
     private val _newImageCountToday = MutableStateFlow<Int?>(null)
     val newImageCountToday: StateFlow<Int?> = _newImageCountToday
 
-    private val _appUsageStatsToday = MutableStateFlow<List<AppUsageStat>>(emptyList())
-    val appUsageStatsToday: StateFlow<List<AppUsageStat>> = _appUsageStatsToday
+    // Use AppUsageAnalytics instead of basic AppUsageStat
+    private val _appUsageAnalytics = MutableStateFlow<List<AppUsageAnalytics>>(emptyList())
+    val appUsageAnalytics: StateFlow<List<AppUsageAnalytics>> = _appUsageAnalytics
 
-    private val _weeklySpendingGoal = MutableStateFlow<UserGoal?>(null)
-    val weeklySpendingGoal: StateFlow<UserGoal?> = _weeklySpendingGoal
+    private val _trackedApps = MutableStateFlow<List<com.ash.mindfulmetrics.data.model.TrackedApp>>(emptyList())
+    val trackedApps: StateFlow<List<com.ash.mindfulmetrics.data.model.TrackedApp>> = _trackedApps
 
-    private val _dailySpendingGoal = MutableStateFlow<UserGoal?>(null)
-    val dailySpendingGoal: StateFlow<UserGoal?> = _dailySpendingGoal
+    private val _smsRefreshComplete = MutableStateFlow(0L) // Timestamp of completion
+    val smsRefreshComplete: StateFlow<Long> = _smsRefreshComplete
 
     init {
-        initializeDefaults()
-        loadGoals()
         refreshDashboardData()
     }
 
-    private fun initializeDefaults() {
-        viewModelScope.launch {
-            // Only initialize default goals, NOT SMS patterns or photo folders
-            // Those are now handled by onboarding
-            initializeDefaultGoals()
-        }
-    }
-
-    private suspend fun initializeDefaultGoals() {
-        // Initialize default goals if none exist
-        val weeklyGoal = userGoalDao.getActiveGoalByType(GoalType.WEEKLY_SPENDING)
-        if (weeklyGoal == null) {
-            userGoalDao.insertGoal(
-                UserGoal(
-                    goalType = GoalType.WEEKLY_SPENDING,
-                    targetValue = 5000.0, // Default weekly spending goal
-                    timeFrame = com.ash.mindfulmetrics.data.model.TimeFrame.WEEKLY
-                )
-            )
-        }
-
-        val dailyGoal = userGoalDao.getActiveGoalByType(GoalType.DAILY_SPENDING)
-        if (dailyGoal == null) {
-            userGoalDao.insertGoal(
-                UserGoal(
-                    goalType = GoalType.DAILY_SPENDING,
-                    targetValue = 700.0, // Default daily spending goal
-                    timeFrame = com.ash.mindfulmetrics.data.model.TimeFrame.DAILY
-                )
-            )
-        }
-    }
-
-    private fun loadGoals() {
-        viewModelScope.launch {
-            _weeklySpendingGoal.value = userGoalDao.getActiveGoalByType(GoalType.WEEKLY_SPENDING)
-            _dailySpendingGoal.value = userGoalDao.getActiveGoalByType(GoalType.DAILY_SPENDING)
-        }
-    }
 
     fun refreshDashboardData() {
         viewModelScope.launch {
@@ -110,26 +61,30 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun manualRefreshSmsData() {
+    fun refreshFinancialData() {
         viewModelScope.launch {
-            repository.manualRefreshSmsData()
-            _totalSpentToday.value = repository.getTotalSpentToday()
-            _totalSpentThisWeek.value = repository.getTotalSpentThisWeek()
+            withContext(Dispatchers.IO) {
+                repository.manualRefreshSmsData()
+                _todayFinancials.value = repository.getTodayFinancials()
+                _weekFinancials.value = repository.getWeekFinancials()
+                _smsRefreshComplete.value = System.currentTimeMillis()
+            }
         }
     }
 
     fun manualRefreshAppUsage() {
         viewModelScope.launch {
             repository.manualRefreshAppUsage()
-            _appUsageStatsToday.value = repository.getAppUsageStatsForToday()
+            _appUsageAnalytics.value = repository.getTodayAppUsage()
         }
     }
 
     private suspend fun updateDashboardValues() {
-        _totalSpentToday.value = repository.getTotalSpentToday()
-        _totalSpentThisWeek.value = repository.getTotalSpentThisWeek()
+        _todayFinancials.value = repository.getTodayFinancials()
+        _weekFinancials.value = repository.getWeekFinancials()
         _newImageCountToday.value = repository.getDailyImageCountToday()
-        _appUsageStatsToday.value = repository.getAppUsageStatsForToday()
+        _appUsageAnalytics.value = repository.getTodayAppUsage()
+        _trackedApps.value = onboardingDao.getAllTrackedApps()
     }
 
     fun formatMillisecondsToHoursMinutes(milliseconds: Long): String {
@@ -145,13 +100,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     val templates = onboardingDao.getAllSmsTemplates()
                     val apps = onboardingDao.getAllTrackedApps()
                     val folders = onboardingDao.getAllTrackedFolders()
-                    val todayTransactions = smsTransactionDao.getTotalSpentToday()
+                    val todayFinancials = repository.getTodayFinancials()
                     val todayImages = dailyImageCountDao.getDailyImageCount(
                         SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
                     )
-                    val todayAppUsage = appUsageStatDao.getAppUsageStatsForToday(
-                        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-                    )
+                    val todayAppUsage = repository.getTodayAppUsage()
 
                     println("=== DASHBOARD DEBUG STATE ===")
                     println("SMS Templates: ${templates.size}")
@@ -166,11 +119,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     folders.forEach { folder ->
                         println("  - ${folder.displayName} (${folder.folderPath}) - Selected: ${folder.isSelected}")
                     }
-                    println("Today's Spending Total: $todayTransactions")
+                    println("Today's Expenses: ${todayFinancials.totalExpenses}, Income: ${todayFinancials.totalIncome}, Net: ${todayFinancials.netAmount}")
                     println("Today's Image Count: $todayImages")
                     println("Today's App Usage Stats: ${todayAppUsage.size}")
                     todayAppUsage.forEach { stat ->
-                        println("  - ${stat.appPackageName}: ${formatMillisecondsToHoursMinutes(stat.totalForegroundTimeMs)}")
+                        println("  - ${stat.packageName}: ${formatMillisecondsToHoursMinutes(stat.totalForegroundTimeMs)}")
                     }
                     println("=== END DEBUG STATE ===")
                 } catch (e: Exception) {
@@ -216,5 +169,40 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun setCustomAppName(packageName: String, customName: String?) =
         repository.setCustomAppName(packageName, customName)
+
+    // Double-entry accounting methods
+    suspend fun getBalanceSheet() = repository.getBalanceSheet()
+
+    suspend fun getIncomeStatementForToday() = repository.getIncomeStatementForToday()
+
+    suspend fun getIncomeStatementForThisWeek() = repository.getIncomeStatementForThisWeek()
+
+    suspend fun getIncomeStatementForThisMonth() = repository.getIncomeStatementForThisMonth()
+
+    suspend fun getAccountBalance(accountName: String) = repository.getAccountBalance(accountName)
+
+    suspend fun getExpenseRecipientsForToday() = repository.getExpenseRecipientsForToday()
+
+    suspend fun getExpenseRecipientsForThisWeek() = repository.getExpenseRecipientsForThisWeek()
+
+    suspend fun getIncomeSourcesForToday() = repository.getIncomeSourcesForToday()
+
+    suspend fun getIncomeSourcesForThisWeek() = repository.getIncomeSourcesForThisWeek()
+
+    // Get folder image breakdown
+    suspend fun getFolderImageBreakdown(date: String) = withContext(Dispatchers.IO) {
+        db.folderImageCountDao().getFolderImageCountsForDate(date)
+    }
+
+    // Get spending distribution for graphs (real data)
+    suspend fun getDailySpendingByHour() = repository.getDailySpendingByHour()
+
+    suspend fun getWeeklySpendingByDay() = repository.getWeeklySpendingByDay()
+
+    suspend fun getMonthlySpendingByDay() = repository.getMonthlySpendingByDay()
+
+    // Get transactions for display
+    suspend fun getTransactionsForPeriod(startDate: Long, endDate: Long) =
+        repository.getTransactionsForPeriod(startDate, endDate)
 
 }

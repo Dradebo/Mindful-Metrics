@@ -95,4 +95,7 @@ dependencies {
 
     // Pull to refresh
     implementation("androidx.compose.material:material:1.5.4")
+
+    // Extended Material Icons
+    implementation("androidx.compose.material:material-icons-extended:1.5.4")
 }

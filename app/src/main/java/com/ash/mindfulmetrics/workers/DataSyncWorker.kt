@@ -1,10 +1,9 @@
 package com.ash.mindfulmetrics.workers
 
 import android.content.Context
-import androidx.room.Room
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.ash.mindfulmetrics.data.AppDatabase
+import com.ash.mindfulmetrics.data.DatabaseProvider
 import com.ash.mindfulmetrics.data.repository.DashboardRepository
 
 class DataSyncWorker(
@@ -14,12 +13,7 @@ class DataSyncWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            val db = Room.databaseBuilder(
-                applicationContext,
-                AppDatabase::class.java,
-                "mindful-metrics-db"
-            ).fallbackToDestructiveMigration().build()
-
+            val db = DatabaseProvider.getDatabase(applicationContext)
             val repository = DashboardRepository(applicationContext, db)
             repository.refreshAllData()
 

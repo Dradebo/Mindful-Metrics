@@ -1,101 +1,65 @@
 package com.ash.mindfulmetrics.data.repository
 
 import com.ash.mindfulmetrics.data.AppDatabase
-import com.ash.mindfulmetrics.data.model.PhotoFolder
-import com.ash.mindfulmetrics.data.model.SmsPattern
+import com.ash.mindfulmetrics.data.model.SmsTemplate
+import com.ash.mindfulmetrics.data.model.TrackedFolder
+import com.ash.mindfulmetrics.data.model.TrackedApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
+/**
+ * SettingsRepository now uses the onboarding configuration system
+ * (SmsTemplate, TrackedFolder, TrackedApp) instead of legacy SmsPattern/PhotoFolder.
+ */
 class SettingsRepository(private val db: AppDatabase) {
 
-    private val smsPatternDao = db.smsPatternDao()
-    private val photoFolderDao = db.photoFolderDao()
+    private val onboardingDao = db.onboardingDao()
 
-    // SMS Pattern operations
-    fun getAllSmsPatterns(): Flow<List<SmsPattern>> = smsPatternDao.getAllPatterns()
-
-    suspend fun getEnabledSmsPatterns(): List<SmsPattern> = withContext(Dispatchers.IO) {
-        smsPatternDao.getEnabledPatterns()
+    // SMS Template operations
+    suspend fun getAllSmsTemplates(): List<SmsTemplate> = withContext(Dispatchers.IO) {
+        onboardingDao.getAllSmsTemplates()
     }
 
-    suspend fun insertSmsPattern(pattern: SmsPattern) = withContext(Dispatchers.IO) {
-        smsPatternDao.insertPattern(pattern)
+    suspend fun insertSmsTemplate(template: SmsTemplate) = withContext(Dispatchers.IO) {
+        onboardingDao.insertSmsTemplate(template)
     }
 
-    suspend fun updateSmsPattern(pattern: SmsPattern) = withContext(Dispatchers.IO) {
-        smsPatternDao.updatePattern(pattern)
+    suspend fun deleteSmsTemplate(template: SmsTemplate) = withContext(Dispatchers.IO) {
+        onboardingDao.deleteSmsTemplate(template)
     }
 
-    suspend fun deleteSmsPattern(pattern: SmsPattern) = withContext(Dispatchers.IO) {
-        smsPatternDao.deletePattern(pattern)
+    // Tracked Folder operations
+    suspend fun getAllTrackedFolders(): List<TrackedFolder> = withContext(Dispatchers.IO) {
+        onboardingDao.getAllTrackedFolders()
     }
 
-    suspend fun initializeDefaultSmsPatterns() = withContext(Dispatchers.IO) {
-        val existingPatterns = smsPatternDao.getEnabledPatterns()
-        if (existingPatterns.isEmpty()) {
-            val defaultPatterns = listOf(
-                SmsPattern(
-                    name = "MPESA Transactions",
-                    pattern = ".*(Ksh|KES)\\\\s*([\\\\d,]+\\\\.\\\\d{2}).*",
-                    description = "Matches MPESA transaction messages with amounts"
-                ),
-                SmsPattern(
-                    name = "Spending Messages",
-                    pattern = ".*spent\\\\s*(Ksh|KES)?\\\\s*([\\\\d,]+\\\\.\\\\d{2}).*",
-                    description = "Matches messages containing 'spent' with amounts"
-                ),
-                SmsPattern(
-                    name = "Bank Transaction",
-                    pattern = ".*transaction.*amount.*([\\\\d,]+\\\\.\\\\d{2}).*",
-                    description = "Generic bank transaction pattern"
-                )
-            )
-            smsPatternDao.insertPatterns(defaultPatterns)
-        }
+    suspend fun insertTrackedFolder(folder: TrackedFolder) = withContext(Dispatchers.IO) {
+        onboardingDao.insertTrackedFolder(folder)
     }
 
-    // Photo Folder operations
-    fun getAllPhotoFolders(): Flow<List<PhotoFolder>> = photoFolderDao.getAllFolders()
-
-    suspend fun getEnabledPhotoFolders(): List<PhotoFolder> = withContext(Dispatchers.IO) {
-        photoFolderDao.getEnabledFolders()
+    suspend fun updateTrackedFolder(folder: TrackedFolder) = withContext(Dispatchers.IO) {
+        onboardingDao.updateTrackedFolder(folder)
     }
 
-    suspend fun insertPhotoFolder(folder: PhotoFolder) = withContext(Dispatchers.IO) {
-        photoFolderDao.insertFolder(folder)
+    suspend fun deleteTrackedFolder(folder: TrackedFolder) = withContext(Dispatchers.IO) {
+        onboardingDao.deleteTrackedFolder(folder)
     }
 
-    suspend fun updatePhotoFolder(folder: PhotoFolder) = withContext(Dispatchers.IO) {
-        photoFolderDao.updateFolder(folder)
+    // Tracked App operations
+    suspend fun getAllTrackedApps(): List<TrackedApp> = withContext(Dispatchers.IO) {
+        onboardingDao.getAllTrackedApps()
     }
 
-    suspend fun deletePhotoFolder(folder: PhotoFolder) = withContext(Dispatchers.IO) {
-        photoFolderDao.deleteFolder(folder)
+    suspend fun insertTrackedApp(app: TrackedApp) = withContext(Dispatchers.IO) {
+        onboardingDao.insertTrackedApp(app)
     }
 
-    suspend fun initializeDefaultPhotoFolders() = withContext(Dispatchers.IO) {
-        val existingFolders = photoFolderDao.getEnabledFolders()
-        if (existingFolders.isEmpty()) {
-            val defaultFolders = listOf(
-                PhotoFolder(
-                    folderPath = "/Pictures/Instagram",
-                    displayName = "Instagram Photos"
-                ),
-                PhotoFolder(
-                    folderPath = "/Pictures/Screenshots",
-                    displayName = "Screenshots"
-                ),
-                PhotoFolder(
-                    folderPath = "/Download",
-                    displayName = "Downloads"
-                ),
-                PhotoFolder(
-                    folderPath = "/Pictures/Camera",
-                    displayName = "Camera Photos"
-                )
-            )
-            photoFolderDao.insertFolders(defaultFolders)
-        }
+    suspend fun updateTrackedApp(app: TrackedApp) = withContext(Dispatchers.IO) {
+        onboardingDao.updateTrackedApp(app)
+    }
+
+    suspend fun deleteTrackedApp(app: TrackedApp) = withContext(Dispatchers.IO) {
+        onboardingDao.deleteTrackedApp(app)
     }
 }

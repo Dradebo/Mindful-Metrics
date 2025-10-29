@@ -20,7 +20,8 @@ import java.util.concurrent.TimeUnit
 class AppUsageService(
     private val context: Context,
     private val appCategoryDao: AppCategoryDao,
-    private val appUsageAnalyticsDao: AppUsageAnalyticsDao
+    private val appUsageAnalyticsDao: AppUsageAnalyticsDao,
+    private val onboardingDao: com.ash.mindfulmetrics.data.OnboardingDao
 ) {
 
     suspend fun initializeAppCategories() {
@@ -81,14 +82,18 @@ class AppUsageService(
                 UsageStatsManager.INTERVAL_DAILY, startTime, endTime
             )
 
-            // Get tracked apps with categories
-            val trackedApps = appCategoryDao.getAllTrackedApps()
-            val packageToCategory = trackedApps.associateBy { it.packageName }
+            // Get tracked apps from onboarding configuration
+            val selectedApps = onboardingDao.getAllTrackedApps().filter { it.isSelected }
+            val selectedPackages = selectedApps.map { it.packageName }.toSet()
 
             val analyticsToInsert = mutableListOf<AppUsageAnalytics>()
 
             for (usageStat in usageStatsList) {
-                val appCategory = packageToCategory[usageStat.packageName] ?: continue
+                // Skip if not in user's selected apps
+                if (usageStat.packageName !in selectedPackages) continue
+
+                // Get category info for this app
+                val appCategory = appCategoryDao.getAppCategory(usageStat.packageName) ?: continue
 
                 if (usageStat.totalTimeInForeground > 0) {
                     analyticsToInsert.add(

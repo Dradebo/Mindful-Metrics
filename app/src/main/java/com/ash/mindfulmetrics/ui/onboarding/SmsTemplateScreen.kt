@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -367,16 +369,20 @@ private fun PatternGuidanceDialog(
     var selectedTransactionType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var defaultDebitAccount by remember { mutableStateOf("") }
     var defaultCreditAccount by remember { mutableStateOf("") }
+    var messageTextField by remember { mutableStateOf(TextFieldValue(message.body)) }
+    var activeField by remember { mutableStateOf<String?>(null) }
 
     // Default account suggestions based on transaction type
     val debitAccountSuggestions = when (selectedTransactionType) {
         TransactionType.EXPENSE -> listOf("Food & Dining", "Transportation", "Utilities", "Shopping", "Healthcare", "Entertainment", "Other Expenses")
         TransactionType.INCOME -> listOf("Mobile Money", "Bank Account", "Cash")
+        TransactionType.TRANSFER -> listOf("Mobile Money", "Bank Account", "Cash")
     }
 
     val creditAccountSuggestions = when (selectedTransactionType) {
         TransactionType.EXPENSE -> listOf("Mobile Money", "Bank Account", "Cash")
         TransactionType.INCOME -> listOf("Salary", "Business Income", "Other Income")
+        TransactionType.TRANSFER -> listOf("Mobile Money", "Bank Account", "Cash")
     }
 
     AlertDialog(
@@ -395,21 +401,115 @@ private fun PatternGuidanceDialog(
                         fontWeight = FontWeight.Medium
                     )
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "📋 How to use:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "1. Select text in the SMS message\n2. Click the button to assign it (Amount, Recipient, or Balance)\n3. Configure transaction type and accounts\n4. Save to create pattern",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // SMS Message Display
+                    // SMS Message Display - Selectable
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     ) {
-                        Text(
-                            text = message.body,
-                            modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Select text below to assign to pattern:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            TextField(
+                                value = messageTextField,
+                                onValueChange = { messageTextField = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+                                ),
+                                readOnly = false
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Quick action buttons
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val selectedText = messageTextField.text.substring(
+                                    messageTextField.selection.start.coerceAtLeast(0),
+                                    messageTextField.selection.end.coerceAtMost(messageTextField.text.length)
+                                )
+
+                                OutlinedButton(
+                                    onClick = {
+                                        amountHighlight = selectedText
+                                        activeField = "amount"
+                                    },
+                                    enabled = selectedText.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (activeField == "amount") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                ) {
+                                    Text("→ Amount", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        receiverHighlight = selectedText
+                                        activeField = "receiver"
+                                    },
+                                    enabled = selectedText.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (activeField == "receiver") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                ) {
+                                    Text("→ Recipient", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        balanceHighlight = selectedText
+                                        activeField = "balance"
+                                    },
+                                    enabled = selectedText.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (activeField == "balance") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                ) {
+                                    Text("→ Balance", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -536,41 +636,94 @@ private fun PatternGuidanceDialog(
 
                     // Pattern Input Fields
                     Text(
-                        text = "Pattern Recognition (Optional)",
+                        text = "Assigned Patterns",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    OutlinedTextField(
-                        value = amountHighlight,
-                        onValueChange = { amountHighlight = it },
-                        label = { Text("Amount Pattern *") },
-                        placeholder = { Text("e.g. 'UGX 50,000' or just '50000'") },
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
-                        isError = amountHighlight.isEmpty()
-                    )
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (amountHighlight.isNotEmpty())
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        OutlinedTextField(
+                            value = amountHighlight,
+                            onValueChange = {
+                                amountHighlight = it
+                                if (it.isNotEmpty()) activeField = "amount"
+                            },
+                            label = { Text("Amount Pattern *") },
+                            placeholder = { Text("Select amount from SMS above or type manually") },
+                            modifier = Modifier.fillMaxWidth(),
+                            isError = amountHighlight.isEmpty(),
+                            supportingText = {
+                                if (amountHighlight.isNotEmpty()) {
+                                    Text("✓ Pattern assigned", color = MaterialTheme.colorScheme.primary)
+                                } else {
+                                    Text("Required: Select or enter the amount")
+                                }
+                            }
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    OutlinedTextField(
-                        value = receiverHighlight,
-                        onValueChange = { receiverHighlight = it },
-                        label = { Text("Recipient Pattern") },
-                        placeholder = { Text("e.g. person or business name") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (receiverHighlight.isNotEmpty())
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        OutlinedTextField(
+                            value = receiverHighlight,
+                            onValueChange = {
+                                receiverHighlight = it
+                                if (it.isNotEmpty()) activeField = "receiver"
+                            },
+                            label = { Text("Recipient Pattern (Optional)") },
+                            placeholder = { Text("Select recipient name from SMS above") },
+                            modifier = Modifier.fillMaxWidth(),
+                            supportingText = {
+                                if (receiverHighlight.isNotEmpty()) {
+                                    Text("✓ Pattern assigned", color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    OutlinedTextField(
-                        value = balanceHighlight,
-                        onValueChange = { balanceHighlight = it },
-                        label = { Text("Balance Pattern") },
-                        placeholder = { Text("e.g. 'Balance: UGX 150,000'") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (balanceHighlight.isNotEmpty())
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        OutlinedTextField(
+                            value = balanceHighlight,
+                            onValueChange = {
+                                balanceHighlight = it
+                                if (it.isNotEmpty()) activeField = "balance"
+                            },
+                            label = { Text("Balance Pattern (Optional)") },
+                            placeholder = { Text("Select balance from SMS above") },
+                            modifier = Modifier.fillMaxWidth(),
+                            supportingText = {
+                                if (balanceHighlight.isNotEmpty()) {
+                                    Text("✓ Pattern assigned", color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(12.dp))
 

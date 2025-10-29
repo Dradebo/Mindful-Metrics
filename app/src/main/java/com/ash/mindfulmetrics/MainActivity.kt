@@ -51,7 +51,11 @@ class MainActivity : ComponentActivity() {
     private val requestPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        // Handle permissions result if needed
+        // Trigger data refresh when permissions are granted
+        val anyPermissionGranted = permissions.values.any { it }
+        if (anyPermissionGranted) {
+            // Data will be refreshed via ViewModels when screens are opened
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -171,7 +175,33 @@ fun MindfulMetricsApp() {
             val settingsViewModel: SettingsViewModel = viewModel()
             SettingsScreen(
                 onBackClick = { navController.popBackStack() },
+                onNavigateToSmsSettings = { navController.navigate("settings_sms") },
+                onNavigateToAppSettings = { navController.navigate("settings_apps") },
+                onNavigateToFolderSettings = { navController.navigate("settings_folders") },
                 settingsViewModel = settingsViewModel
+            )
+        }
+
+        // Settings sub-screens reusing onboarding flows
+        composable("settings_sms") {
+            val onboardingViewModel: OnboardingViewModel = viewModel()
+            SmsTemplateScreen(
+                onNext = { navController.popBackStack() },
+                onboardingViewModel = onboardingViewModel
+            )
+        }
+        composable("settings_apps") {
+            val onboardingViewModel: OnboardingViewModel = viewModel()
+            AppSelectionScreen(
+                onNext = { navController.popBackStack() },
+                onboardingViewModel = onboardingViewModel
+            )
+        }
+        composable("settings_folders") {
+            val onboardingViewModel: OnboardingViewModel = viewModel()
+            FolderSelectionScreen(
+                onNext = { navController.popBackStack() },
+                onboardingViewModel = onboardingViewModel
             )
         }
         composable("spending_analysis") {

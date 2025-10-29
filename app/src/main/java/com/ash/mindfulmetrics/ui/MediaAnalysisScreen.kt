@@ -5,13 +5,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ash.mindfulmetrics.data.model.FolderImageCount
 import com.ash.mindfulmetrics.viewmodel.DashboardViewModel
+import java.text.SimpleDateFormat
+import java.util.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -20,6 +27,32 @@ fun MediaAnalysisScreen(
     dashboardViewModel: DashboardViewModel = viewModel()
 ) {
     val newImageCountToday by dashboardViewModel.newImageCountToday.collectAsState()
+    var folderBreakdown by remember { mutableStateOf<List<FolderImageCount>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+
+    // Load folder breakdown with auto-refresh if empty
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+                folderBreakdown = dashboardViewModel.getFolderImageBreakdown(todayDate)
+
+                // If no image data exists, trigger a refresh
+                if (folderBreakdown.isEmpty() && newImageCountToday == null) {
+                    withContext(Dispatchers.Main) {
+                        dashboardViewModel.manualCheckForNewImages()
+                    }
+                    // Reload after refresh
+                    kotlinx.coroutines.delay(2000)
+                    folderBreakdown = dashboardViewModel.getFolderImageBreakdown(todayDate)
+                }
+            } catch (e: Exception) {
+                // Handle error gracefully
+            } finally {
+                isLoading = false
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -75,7 +108,7 @@ fun MediaAnalysisScreen(
                 }
             }
 
-            // Tracked Folders Card
+            // Folder Breakdown Card
             Card(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -83,25 +116,47 @@ fun MediaAnalysisScreen(
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Text(
-                        text = "Monitored Folders",
+                        text = "Images by Source",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "• Camera photos",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "• Screenshots",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Only new images added today are counted. The counter resets at midnight.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (folderBreakdown.isNotEmpty()) {
+                        folderBreakdown.forEach { folderCount ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = folderCount.folderName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${folderCount.count}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        Divider()
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Only new images added today are counted. The counter resets at midnight.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "No new images detected in tracked folders today",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 

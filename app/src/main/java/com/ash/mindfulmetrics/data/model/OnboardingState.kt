@@ -16,7 +16,8 @@ data class OnboardingState(
 
 enum class TransactionType {
     INCOME,    // Money received (salary, payments to you, refunds)
-    EXPENSE    // Money spent (purchases, transfers out, fees)
+    EXPENSE,   // Money spent (purchases, transfers out, fees)
+    TRANSFER   // Asset to asset transfers (e.g., bank to mobile money)
 }
 
 @Entity(tableName = "sms_templates")
