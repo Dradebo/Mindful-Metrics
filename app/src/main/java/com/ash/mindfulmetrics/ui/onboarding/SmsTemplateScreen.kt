@@ -377,12 +377,32 @@ private fun PatternGuidanceDialog(
         TransactionType.EXPENSE -> listOf("Food & Dining", "Transportation", "Utilities", "Shopping", "Healthcare", "Entertainment", "Other Expenses")
         TransactionType.INCOME -> listOf("Mobile Money", "Bank Account", "Cash")
         TransactionType.TRANSFER -> listOf("Mobile Money", "Bank Account", "Cash")
+        // New granular transaction types - map to appropriate accounts
+        TransactionType.PAYMENT, TransactionType.CASH_OUT, TransactionType.BILL_PAYMENT,
+        TransactionType.DONATE, TransactionType.VOICE_BUNDLE, TransactionType.INTERNET_BUNDLE ->
+            listOf("Food & Dining", "Transportation", "Utilities", "Shopping", "Healthcare", "Entertainment", "Other Expenses")
+        TransactionType.CASH_IN ->
+            listOf("Mobile Money", "Bank Account", "Cash")
+        TransactionType.MOMO_USER, TransactionType.OTHER_NETWORKS, TransactionType.MOMO_TO_BANK ->
+            listOf("Mobile Money", "Bank Account", "Cash")
+        TransactionType.UNKNOWN ->
+            listOf("Other")
     }
 
     val creditAccountSuggestions = when (selectedTransactionType) {
         TransactionType.EXPENSE -> listOf("Mobile Money", "Bank Account", "Cash")
         TransactionType.INCOME -> listOf("Salary", "Business Income", "Other Income")
         TransactionType.TRANSFER -> listOf("Mobile Money", "Bank Account", "Cash")
+        // New granular transaction types - map to appropriate accounts
+        TransactionType.PAYMENT, TransactionType.CASH_OUT, TransactionType.BILL_PAYMENT,
+        TransactionType.DONATE, TransactionType.VOICE_BUNDLE, TransactionType.INTERNET_BUNDLE ->
+            listOf("Mobile Money", "Bank Account", "Cash")
+        TransactionType.CASH_IN ->
+            listOf("Salary", "Business Income", "Other Income")
+        TransactionType.MOMO_USER, TransactionType.OTHER_NETWORKS, TransactionType.MOMO_TO_BANK ->
+            listOf("Mobile Money", "Bank Account", "Cash")
+        TransactionType.UNKNOWN ->
+            listOf("Other")
     }
 
     AlertDialog(

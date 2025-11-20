@@ -152,6 +152,61 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /**
+     * Export rejected SMS messages to text file for debugging analysis.
+     * File saved to: /storage/emulated/0/Android/data/com.ash.mindfulmetrics/files/
+     */
+    fun exportRejectedSms() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    val exportFile = com.ash.mindfulmetrics.utils.SmsExporter.exportRejectedSmsToFile(
+                        context = getApplication(),
+                        rejectedSmsDao = db.rejectedSmsDao()
+                    )
+
+                    println("===== SMS EXPORT COMPLETE =====")
+                    println("File saved to: ${exportFile.absolutePath}")
+                    println("File size: ${exportFile.length()} bytes")
+                    println("===============================")
+
+                    // Also log to Android logcat
+                    android.util.Log.i("SmsExporter", "Rejected SMS exported to: ${exportFile.absolutePath}")
+
+                } catch (e: Exception) {
+                    println("===== SMS EXPORT FAILED =====")
+                    println("Error: ${e.message}")
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    /**
+     * Get statistics about rejected SMS messages.
+     */
+    fun getRejectedSmsStats() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    val totalRejected = db.rejectedSmsDao().getTotalCount()
+                    val noTransactionType = db.rejectedSmsDao().countByReason("NO_TRANSACTION_TYPE")
+                    val promotional = db.rejectedSmsDao().countByReason("PROMOTIONAL")
+                    val noAmount = db.rejectedSmsDao().countByReason("NO_AMOUNT")
+
+                    println("===== REJECTED SMS STATISTICS =====")
+                    println("Total rejected: $totalRejected")
+                    println("  NO_TRANSACTION_TYPE: $noTransactionType")
+                    println("  PROMOTIONAL: $promotional")
+                    println("  NO_AMOUNT: $noAmount")
+                    println("===================================")
+                } catch (e: Exception) {
+                    println("Error getting stats: ${e.message}")
+                }
+            }
+        }
+    }
+
     // Enhanced app usage analytics methods
     suspend fun getDetailedAppUsage(date: String) = repository.getDetailedAppUsage(date)
 
@@ -204,5 +259,29 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     // Get transactions for display
     suspend fun getTransactionsForPeriod(startDate: Long, endDate: Long) =
         repository.getTransactionsForPeriod(startDate, endDate)
+
+    // Force full rescan of all SMS (recovery mechanism)
+    fun forceFullRescan() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                // Reset timestamp to 0 to scan ALL SMS
+                getApplication<Application>().getSharedPreferences("sms_parser", android.content.Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("last_sms_processed", 0L)
+                    .apply()
+
+                android.util.Log.d("DashboardVM", "Force rescan triggered - timestamp reset to 0")
+
+                // Clear old rejected SMS to get fresh stats
+                db.rejectedSmsDao().deleteAll()
+
+                // Trigger full scan
+                repository.refreshAllData()
+
+                // Refresh dashboard data after scan completes
+                refreshDashboardData()
+            }
+        }
+    }
 
 }

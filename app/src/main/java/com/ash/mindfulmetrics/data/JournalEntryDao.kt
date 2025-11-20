@@ -32,6 +32,10 @@ interface JournalEntryDao {
     suspend fun deleteJournalEntry(id: Int)
 
     // Balance calculations
+    // Note: This returns the SIGNED balance based on account type
+    // For ASSET/EXPENSE: balance = debits - credits (positive = debit balance)
+    // For LIABILITY/INCOME/EQUITY: balance = credits - debits (positive = credit balance)
+    // Caller must join with accounts table to interpret correctly
     @Query("""
         SELECT
             COALESCE(SUM(CASE WHEN debitAccountId = :accountId THEN amount ELSE 0 END), 0) -
@@ -45,8 +49,24 @@ interface JournalEntryDao {
     // Balance sheet data
     @Query("""
         SELECT a.*,
-            COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0) -
-            COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0) as balance
+            CASE a.accountType
+                WHEN 'ASSET' THEN
+                    COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0) -
+                    COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0)
+                WHEN 'EXPENSE' THEN
+                    COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0) -
+                    COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0)
+                WHEN 'LIABILITY' THEN
+                    COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0) -
+                    COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0)
+                WHEN 'INCOME' THEN
+                    COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0) -
+                    COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0)
+                WHEN 'EQUITY' THEN
+                    COALESCE(SUM(CASE WHEN je.creditAccountId = a.id THEN je.amount ELSE 0 END), 0) -
+                    COALESCE(SUM(CASE WHEN je.debitAccountId = a.id THEN je.amount ELSE 0 END), 0)
+                ELSE 0
+            END as balance
         FROM accounts a
         LEFT JOIN journal_entries je ON (je.debitAccountId = a.id OR je.creditAccountId = a.id)
         WHERE a.accountType = :accountType AND a.isActive = 1

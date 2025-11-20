@@ -272,7 +272,85 @@ Key areas requiring test coverage:
 - Service layer business logic (accounting, analytics, parsing)
 - use the bd tool to track the issues and progress of the app
 
-## Current Debugging Issues (As of 2025-10-23)
+## SMS Parsing - Context-Aware Architecture (As of 2025-11-19)
+
+**STATUS**: ✅ Context-aware parsing implemented and ready for testing
+
+### Implementation Summary
+
+**Problem Solved**: 64% of SMS (7,820 messages) rejected due to `NO_TRANSACTION_TYPE`. Root cause: simple keyword matching failed to distinguish context.
+
+**Solution**: Implemented context-aware parsing that analyzes message structure, not just keywords.
+
+### Key Files Modified
+
+1. **`SmsParserService.kt`** - Context-aware parsing engine
+   - `isCompletedTransaction()` (lines 253-263): Detects completed vs initiated transactions
+   - `isInitiatedTransaction()` (lines 268-273): Filters "initiated"/"pending" messages
+   - `isPromotionalSMS()` (lines 279-316): **Multi-context detection**:
+     - Context 1: OTP detection (requires "OTP" AND "do not share")
+     - Context 2: Withdrawal initiation (requires "withdrawal" + "initiated" + "secret code")
+     - Context 3: Pure promotional (only when NO transaction context exists)
+   - `detectTransactionType()` (lines 317-410): **Enhanced patterns**:
+     - Bank→MoMo transfers: "transaction of UGX...to Airtel Money...processed successfully"
+     - Bundle subscriptions: "subscribed to...bundle at"
+     - Initiation exclusion: Rejects "withdrawal...initiated" before type detection
+
+2. **PROMOTIONAL_KEYWORDS** (lines 62-76): Streamlined to pure marketing terms only
+
+### Testing Protocol
+
+**Step 1**: Install updated app
+```bash
+./gradlew installDebug
+```
+
+**Step 2**: Export rejected SMS (press orange button in dashboard)
+
+**Step 3**: Retrieve export file
+```bash
+adb pull /storage/emulated/0/Android/data/com.ash.mindfulmetrics/files/rejected_sms_*.txt .
+```
+
+**Step 4**: Expected Results
+| Metric | Before | Expected After |
+|--------|--------|----------------|
+| NO_TRANSACTION_TYPE | 7,968 (64%) | ~3,500 (28%) |
+| PROMOTIONAL | 1,846 | ~3,500 (+90%) |
+| Successfully Parsed | ~800 (18%) | ~3,500 (77%) |
+
+**Success Criteria**:
+- ✅ OTP messages filtered to PROMOTIONAL (not NO_TRANSACTION_TYPE)
+- ✅ "Withdrawal initiated" filtered to PROMOTIONAL
+- ✅ StanChart bank transfers parsed as EXPENSE/MOMO_TO_BANK
+- ✅ "Subscribed to BOONA bundle" parsed as EXPENSE/VOICE_BUNDLE
+
+### Context-Aware Patterns Added
+
+**1. OTP/Verification** (promotional):
+- Requires BOTH: OTP indicator + security warning
+- Prevents false positives from bank disclaimers containing "do not share"
+
+**2. Withdrawal Initiation** (promotional):
+- Detects: "withdrawal" + "initiated" + "secret code"
+- Prevents parsing code generation as actual withdrawals
+
+**3. Bank Transfers** (transaction):
+- Pattern: "transaction of UGX" + "to Airtel/MTN" + "processed successfully"
+- Type: MOMO_TO_BANK (bank → mobile money)
+
+**4. Bundle Subscriptions** (transaction):
+- Pattern: "subscribed to" + "bundle" OR "boona bundle"
+- Type: VOICE_BUNDLE or INTERNET_BUNDLE
+
+### Next Session Tasks
+
+1. **Test context-aware parsing** - Export and analyze results
+2. **Iterate on remaining rejections** - Address patterns not yet covered
+3. **Add more senders** - Extend context patterns to new banks/providers
+4. **Implement double-ledger UI** - Display financial data in accounting format
+
+## Previous Debugging Issues (Archived)
 
 **CRITICAL: SMS Parsing Completely Broken (See beads: MM-6)**
 

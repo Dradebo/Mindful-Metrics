@@ -118,7 +118,12 @@ fun EnhancedDashboardScreen(
                     onRefreshAll = { dashboardViewModel.refreshDashboardData() },
                     onSettingsClick = onSettingsClick,
                     onDebugClick = { dashboardViewModel.debugCurrentState() },
-                    onClearData = { dashboardViewModel.clearBadTransactionData() }
+                    onClearData = { dashboardViewModel.clearBadTransactionData() },
+                    onExportRejectedSms = {
+                        dashboardViewModel.exportRejectedSms()
+                        dashboardViewModel.getRejectedSmsStats()
+                    },
+                    onForceRescan = { dashboardViewModel.forceFullRescan() }
                 )
             }
         }
@@ -584,7 +589,9 @@ private fun ActionButtonsRow(
     onRefreshAll: () -> Unit,
     onSettingsClick: () -> Unit,
     onDebugClick: () -> Unit,
-    onClearData: () -> Unit
+    onClearData: () -> Unit,
+    onExportRejectedSms: () -> Unit,
+    onForceRescan: () -> Unit
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -616,6 +623,42 @@ private fun ActionButtonsRow(
             ) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
+        }
+
+        // Export Rejected SMS button - NEW
+        Button(
+            onClick = onExportRejectedSms,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFFFF9800) // Orange for visibility
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Email,
+                contentDescription = "Export SMS",
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Export Rejected SMS")
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Force Full Rescan button - Recovery mechanism
+        Button(
+            onClick = onForceRescan,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFFFF5722) // Red for critical action
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "Force Rescan",
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Force Full Rescan (Reset)")
         }
 
         Row(

@@ -12,8 +12,25 @@ import com.ash.mindfulmetrics.data.model.JournalEntry
 import com.ash.mindfulmetrics.data.model.AppCategory
 import com.ash.mindfulmetrics.data.model.AppUsageAnalytics
 import com.ash.mindfulmetrics.data.model.FolderImageCount
+import com.ash.mindfulmetrics.data.model.RejectedSmsEntity
 
-@Database(entities = [DailyImageCount::class, OnboardingState::class, SmsTemplate::class, TrackedApp::class, TrackedFolder::class, Account::class, JournalEntry::class, AppCategory::class, AppUsageAnalytics::class, FolderImageCount::class], version = 17, exportSchema = false)
+@Database(
+    entities = [
+        DailyImageCount::class,
+        OnboardingState::class,
+        SmsTemplate::class,
+        TrackedApp::class,
+        TrackedFolder::class,
+        Account::class,
+        JournalEntry::class,
+        AppCategory::class,
+        AppUsageAnalytics::class,
+        FolderImageCount::class,
+        RejectedSmsEntity::class  // Added for SMS parsing debugging
+    ],
+    version = 20,  // Incremented: Fixed balance calculation for LIABILITY/INCOME/EQUITY accounts
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dailyImageCountDao(): DailyImageCountDao
     abstract fun onboardingDao(): OnboardingDao
@@ -22,4 +39,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun appCategoryDao(): AppCategoryDao
     abstract fun appUsageAnalyticsDao(): AppUsageAnalyticsDao
     abstract fun folderImageCountDao(): FolderImageCountDao
+    abstract fun rejectedSmsDao(): RejectedSmsDao  // Added for tracking rejected SMS
 }

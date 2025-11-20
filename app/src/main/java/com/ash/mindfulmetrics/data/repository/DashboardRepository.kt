@@ -19,6 +19,7 @@ import com.ash.mindfulmetrics.data.service.AppUsageService
 import com.ash.mindfulmetrics.data.service.SmsParserService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -32,6 +33,14 @@ class DashboardRepository(private val context: Context, private val db: AppDatab
         private const val VERBOSE_LOGGING = false
         private const val TAG = "DashboardRepo"
     }
+
+    // Prevent concurrent SMS parsing sessions (fixes race conditions)
+    private val parsingLock = Mutex()
+    private var lastParseTimestamp = 0L
+    private val MIN_PARSE_INTERVAL_MS = 5000L // 5 seconds minimum between parses
+
+    // SharedPreferences for persistent incremental SMS scanning
+    private val preferences = context.getSharedPreferences("sms_parser", Context.MODE_PRIVATE)
 
     private val dailyImageCountDao = db.dailyImageCountDao()
     private val onboardingDao = db.onboardingDao()
@@ -92,30 +101,41 @@ class DashboardRepository(private val context: Context, private val db: AppDatab
     }
 
     private suspend fun parseAndSaveSmsTransactions() {
-        // Get SMS templates from onboarding
-        val smsTemplates = onboardingDao.getAllSmsTemplates()
-        if (smsTemplates.isEmpty()) {
-            android.util.Log.w(TAG, "SMS Parsing: No templates configured, skipping")
-            return // No templates configured
+        // Prevent concurrent execution - use tryLock instead of lock to avoid blocking
+        if (!parsingLock.tryLock()) {
+            android.util.Log.d(TAG, "SMS parsing already in progress, skipping this request")
+            return
         }
 
-        android.util.Log.d(TAG, "===== SMS PARSING SESSION START =====")
-        android.util.Log.d(TAG, "Configured templates: ${smsTemplates.size}")
+        try {
+            // Throttle parsing - don't parse more than once every 5 seconds
+            val now = System.currentTimeMillis()
+            if (now - lastParseTimestamp < MIN_PARSE_INTERVAL_MS) {
+                android.util.Log.d(TAG, "SMS parsing throttled (last parse ${now - lastParseTimestamp}ms ago)")
+                return
+            }
+            lastParseTimestamp = now
 
-        var totalSms = 0
-        var financialMsgCount = 0
-        var parsedCount = 0
-        var failedCount = 0
-        var autoDetectSuccessCount = 0
-        var templateMatchCount = 0
+            android.util.Log.d(TAG, "===== SMS PARSING SESSION START =====")
+
+            var totalSms = 0
+            var parsedCount = 0
+            var rejectedCount = 0
+            var promotionalCount = 0
         var duplicateCount = 0
-        val uniqueFinancialSenders = mutableSetOf<String>()
-        val sampleFailedMessages = mutableListOf<Triple<String, String, String>>() // sender, body, reason
+        val rejectedReasons = mutableMapOf<String, Int>()
+
+        // INCREMENTAL SCANNING: Only process new SMS since last scan
+        val lastProcessedTimestamp = preferences.getLong("last_sms_processed", 0L)
+
+        android.util.Log.d(TAG, "Incremental scan: Processing SMS since ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(lastProcessedTimestamp))}")
 
         val cursor: Cursor? = context.contentResolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             arrayOf(Telephony.Sms.Inbox.BODY, Telephony.Sms.Inbox.DATE, Telephony.Sms.Inbox.ADDRESS),
-            null, null, Telephony.Sms.Inbox.DATE + " DESC"
+            "${Telephony.Sms.DATE} > ?",  // Only SMS newer than last processed
+            arrayOf(lastProcessedTimestamp.toString()),  // Filter by timestamp
+            "${Telephony.Sms.Inbox.DATE} DESC LIMIT 500"  // Process max 500 at a time
         )
 
         cursor?.use {
@@ -129,376 +149,230 @@ class DashboardRepository(private val context: Context, private val db: AppDatab
                 val timestamp = it.getLong(dateIndex)
                 val address = it.getString(addressIndex)
 
-                // Filter out promotional messages first
-                if (isPromotionalMessage(body)) continue
+                // Parse SMS using new content-first parser
+                val parseResult = smsParserService.parseMessage(address, body, timestamp)
 
-                // Check if this looks like a financial message
-                val isFinancial = looksLikeFinancialMessage(body)
-                if (isFinancial) {
-                    financialMsgCount++
-                    uniqueFinancialSenders.add(address)
-                }
+                when (parseResult) {
+                    is com.ash.mindfulmetrics.data.service.ParseResult.Success -> {
+                        val transaction = parseResult.transaction
 
-                val bodyPreview = body.take(80).replace("\n", " ") + if (body.length > 80) "..." else ""
-
-                // Only log financial messages in detail if verbose logging enabled
-                if (isFinancial && VERBOSE_LOGGING) {
-                    android.util.Log.d(TAG, "--- Financial SMS #$financialMsgCount (of $totalSms total) ---")
-                    android.util.Log.d(TAG, "Sender: '$address'")
-                    android.util.Log.d(TAG, "Body: $bodyPreview")
-                }
-
-                // First try auto-detection with new parser
-                val parsedTransaction = smsParserService.parseMessage(address, body)
-                if (parsedTransaction != null) {
-                    if (VERBOSE_LOGGING) {
-                        android.util.Log.d(TAG, "✓ Auto-detection SUCCESS")
-                        android.util.Log.d(TAG, "  Amount: ${parsedTransaction.amount} UGX")
-                        android.util.Log.d(TAG, "  Type: ${parsedTransaction.transactionType}")
-                        android.util.Log.d(TAG, "  Category: ${parsedTransaction.category}")
-                        android.util.Log.d(TAG, "  Merchant: ${parsedTransaction.merchant}")
-                    }
-
-                    // Create unique source transaction ID using body hash to prevent collisions
-                    val bodyHash = body.hashCode().toString()
-                    val sourceTransactionId = "${address}_${timestamp}_${parsedTransaction.amount}_${bodyHash}"
-
-                    try {
-                        // Use accounting service to record transaction
-                        // Use categories for accounts, not specific merchants, to prevent fragmentation
-                        val wasRecorded = when (parsedTransaction.transactionType) {
-                            TransactionType.INCOME -> {
-                                accountingService.recordIncomeTransaction(
-                                    amount = parsedTransaction.amount,
-                                    incomeSource = parsedTransaction.category, // Use category as income account
-                                    receivingAccount = "Mobile Money", // Always use standard account for asset
-                                    description = parsedTransaction.description + (parsedTransaction.merchant?.let { " from $it" } ?: ""),
-                                    transactionDate = timestamp,
-                                    sourceTransactionId = sourceTransactionId
-                                )
-                            }
-                            TransactionType.EXPENSE -> {
-                                accountingService.recordExpenseTransaction(
-                                    amount = parsedTransaction.amount,
-                                    expenseCategory = parsedTransaction.category, // Use category as expense account
-                                    paymentMethod = "Mobile Money", // Always use standard account for payment
-                                    description = parsedTransaction.description + (parsedTransaction.merchant?.let { " - $it" } ?: ""),
-                                    transactionDate = timestamp,
-                                    sourceTransactionId = sourceTransactionId
-                                )
-                            }
-                            TransactionType.TRANSFER -> {
-                                // Skip transfers - not supported by current SMS parsing logic
-                                false
-                            }
+                        if (VERBOSE_LOGGING) {
+                            android.util.Log.d(TAG, "✓ Parsed: ${transaction.transactionType}")
+                            android.util.Log.d(TAG, "  Amount: ${transaction.amount / 100.0} UGX")
+                            android.util.Log.d(TAG, "  Direction: ${transaction.direction}")
+                            android.util.Log.d(TAG, "  Merchant: ${transaction.merchant}")
+                            android.util.Log.d(TAG, "  Category: ${transaction.category}")
                         }
 
-                        // Journal entry successfully recorded
-                        if (wasRecorded) {
-                            if (VERBOSE_LOGGING) android.util.Log.d(TAG, "✓ Journal entry recorded successfully")
-                            parsedCount++
-                            autoDetectSuccessCount++
-                        } else {
-                            if (VERBOSE_LOGGING) android.util.Log.d(TAG, "⊗ Duplicate transaction (already recorded)")
-                            duplicateCount++
-                        }
-                    } catch (e: Exception) {
-                        // Always log errors
-                        android.util.Log.e(TAG, "✗ Failed to record: ${e.message}", e)
-                        failedCount++
-                    }
-                    continue // Skip template matching if auto-detection worked
-                }
+                        // Use transaction ID from SMS as source ID (TID or generated)
+                        val sourceTransactionId = transaction.transactionId
 
-                if (isFinancial && VERBOSE_LOGGING) {
-                    android.util.Log.d(TAG, "⊗ Auto-detection FAILED, trying templates...")
-                }
-
-                // Fallback to template matching for custom patterns
-                var templateMatched = false
-                for (template in smsTemplates) {
-                    // Use improved sender matching with short code support
-                    val senderMatches = isMatchingProvider(address, template.sender)
-                    val bodySimilar = isMessageSimilar(body, template.originalMessage)
-
-                    if (senderMatches || bodySimilar) {
-                        if (isFinancial && VERBOSE_LOGGING) {
-                            android.util.Log.d(TAG, "✓ Template MATCHED: ${template.sender}")
-                        }
-                        val amount = extractAmountUsingTemplate(body, template.amountPattern)
-                        if (amount != null) {
-                            if (VERBOSE_LOGGING) {
-                                android.util.Log.d(TAG, "  Amount extracted: $amount")
-                                android.util.Log.d(TAG, "  Type: ${template.transactionType}")
-                            }
-
-                            // Create unique source transaction ID using body hash to prevent collisions
-                            val bodyHash = body.hashCode().toString()
-                            val sourceTransactionId = "${address}_${timestamp}_${amount}_${bodyHash}"
-
-                            try {
-                                // Use accounting service to record transaction based on template type
-                                // Use categories for accounts, not specific merchants/sources
-                                val wasRecorded = when (template.transactionType) {
-                                    TransactionType.INCOME -> {
-                                        val incomeSource = template.defaultCreditAccount ?: "Other Income"
-                                        accountingService.recordIncomeTransaction(
-                                            amount = amount,
-                                            incomeSource = incomeSource,
-                                            receivingAccount = "Mobile Money", // Always use standard account
-                                            description = extractDescription(body, template),
-                                            transactionDate = timestamp,
-                                            sourceTransactionId = sourceTransactionId
-                                        )
-                                    }
-                                    TransactionType.EXPENSE -> {
-                                        val expenseCategory = template.defaultDebitAccount ?: "Other"
-                                        accountingService.recordExpenseTransaction(
-                                            amount = amount,
-                                            expenseCategory = expenseCategory,
-                                            paymentMethod = "Mobile Money", // Always use standard account
-                                            description = extractDescription(body, template),
-                                            transactionDate = timestamp,
-                                            sourceTransactionId = sourceTransactionId
-                                        )
-                                    }
-                                    TransactionType.TRANSFER -> {
-                                        // Skip transfers - not supported by current SMS parsing logic
-                                        false
-                                    }
+                        try {
+                            // Record transaction using direction (not deprecated legacy types)
+                            val wasRecorded = when (transaction.direction) {
+                                com.ash.mindfulmetrics.data.model.TransactionDirection.INCOME -> {
+                                    accountingService.recordIncomeTransaction(
+                                        amount = transaction.amount / 100.0, // Convert cents back to UGX
+                                        incomeSource = transaction.category,
+                                        receivingAccount = "Mobile Money",
+                                        description = transaction.description,
+                                        transactionDate = transaction.transactionTimestamp, // Use transaction time, not SMS receive time
+                                        sourceTransactionId = sourceTransactionId
+                                    )
                                 }
-
-                                // Journal entry successfully recorded from template
-                                if (wasRecorded) {
-                                    if (VERBOSE_LOGGING) android.util.Log.d(TAG, "✓ Journal entry recorded from template")
-                                    parsedCount++
-                                    templateMatchCount++
-                                    templateMatched = true
-                                } else {
-                                    if (VERBOSE_LOGGING) android.util.Log.d(TAG, "⊗ Duplicate transaction (already recorded)")
-                                    duplicateCount++
-                                    templateMatched = true
+                                com.ash.mindfulmetrics.data.model.TransactionDirection.EXPENSE -> {
+                                    accountingService.recordExpenseTransaction(
+                                        amount = transaction.amount / 100.0, // Convert cents back to UGX
+                                        expenseCategory = transaction.category,
+                                        paymentMethod = "Mobile Money",
+                                        description = transaction.description,
+                                        transactionDate = transaction.transactionTimestamp, // Use transaction time, not SMS receive time
+                                        sourceTransactionId = sourceTransactionId
+                                    )
                                 }
+                            }
 
-                                break // Found a match, stop checking other templates
-                            } catch (e: Exception) {
-                                // Always log errors
-                                android.util.Log.e(TAG, "✗ Failed to record (template): ${e.message}", e)
-                                failedCount++
+                            if (wasRecorded) {
+                                parsedCount++
+                            } else {
+                                duplicateCount++
                             }
-                        } else {
-                            // Amount extraction failed
-                            if (isFinancial && sampleFailedMessages.size < 10) {
-                                sampleFailedMessages.add(Triple(address, bodyPreview, "Template matched but amount extraction failed"))
-                            }
+                        } catch (e: Exception) {
+                            android.util.Log.e(TAG, "✗ Failed to record: ${e.message}", e)
+                            rejectedCount++
                         }
-                        break // Stop checking other templates
                     }
-                }
+                    is com.ash.mindfulmetrics.data.service.ParseResult.Rejected -> {
+                        val rejection = parseResult.rejection
+                        rejectedCount++
+                        rejectedReasons[rejection.reason] = (rejectedReasons[rejection.reason] ?: 0) + 1
 
-                if (!templateMatched && isFinancial) {
-                    failedCount++
-                    if (sampleFailedMessages.size < 10) {
-                        sampleFailedMessages.add(Triple(address, bodyPreview, "No auto-detection or template match"))
+                        if (rejection.reason == "PROMOTIONAL") {
+                            promotionalCount++
+                        }
+
+                        // Save rejection to database for debugging
+                        try {
+                            db.rejectedSmsDao().insert(
+                                com.ash.mindfulmetrics.data.model.RejectedSmsEntity(
+                                    sender = rejection.sender,
+                                    smsBody = rejection.smsBody,
+                                    rejectionReason = rejection.reason,
+                                    receivedTimestamp = rejection.receivedTimestamp
+                                )
+                            )
+                        } catch (e: Exception) {
+                            // Ignore errors saving rejections
+                        }
+
+                        if (VERBOSE_LOGGING) {
+                            android.util.Log.d(TAG, "⊗ Rejected: ${rejection.reason}")
+                        }
                     }
                 }
             }
         }
 
-        // Print final summary (always show summary)
+        // Print final summary
         android.util.Log.d(TAG, "")
         android.util.Log.d(TAG, "===== SMS PARSING SESSION COMPLETE =====")
         android.util.Log.d(TAG, "Total SMS scanned: $totalSms")
-        android.util.Log.d(TAG, "Financial messages detected: $financialMsgCount")
-        android.util.Log.d(TAG, "")
         android.util.Log.d(TAG, "Successfully parsed: $parsedCount")
-        android.util.Log.d(TAG, "  - Via auto-detection: $autoDetectSuccessCount")
-        android.util.Log.d(TAG, "  - Via template matching: $templateMatchCount")
+        android.util.Log.d(TAG, "Promotional messages filtered: $promotionalCount")
         android.util.Log.d(TAG, "Duplicates skipped: $duplicateCount")
-        android.util.Log.d(TAG, "Failed financial messages: $failedCount")
-
-        val successRate = if (financialMsgCount > 0) {
-            "%.1f".format((parsedCount.toFloat() / financialMsgCount) * 100)
-        } else "0.0"
-        android.util.Log.d(TAG, "Success rate: $successRate% (of financial messages)")
+        android.util.Log.d(TAG, "Total rejected: $rejectedCount")
         android.util.Log.d(TAG, "")
-
-        // Show unique financial senders (verbose mode only)
-        if (VERBOSE_LOGGING) {
-            android.util.Log.d(TAG, "Unique financial senders (${uniqueFinancialSenders.size}):")
-            uniqueFinancialSenders.sorted().forEach { sender ->
-                android.util.Log.d(TAG, "  - $sender")
-            }
-            android.util.Log.d(TAG, "")
+        android.util.Log.d(TAG, "Rejection breakdown:")
+        rejectedReasons.toSortedMap().forEach { (reason, count) ->
+            android.util.Log.d(TAG, "  $reason: $count")
         }
 
-        // Show sample failed messages (always show to help debugging)
-        if (sampleFailedMessages.isNotEmpty()) {
-            android.util.Log.d(TAG, "Sample failed messages (showing ${sampleFailedMessages.size}):")
-            sampleFailedMessages.forEachIndexed { index, (sender, body, reason) ->
-                android.util.Log.d(TAG, "  ${index + 1}. Sender: '$sender'")
-                android.util.Log.d(TAG, "     Body: $body")
-                android.util.Log.d(TAG, "     Reason: $reason")
-            }
-        }
+        val successRate = if (totalSms > 0) {
+            "%.1f".format((parsedCount.toFloat() / totalSms) * 100)
+        } else "0.0"
+        android.util.Log.d(TAG, "")
+        android.util.Log.d(TAG, "Success rate: $successRate%")
         android.util.Log.d(TAG, "========================================")
+
+        // Update last processed timestamp to prevent re-scanning same messages
+        // ALWAYS update timestamp, even if 0 SMS found - prevents infinite re-scanning loop
+        preferences.edit()
+            .putLong("last_sms_processed", System.currentTimeMillis())
+            .apply()
+        android.util.Log.d(TAG, "Updated last_sms_processed timestamp (scanned $totalSms new messages)")
+
+        } finally {
+            // Always unlock even if parsing fails
+            parsingLock.unlock()
+        }
     }
 
-    private fun extractAmountWithFallback(body: String, primaryPattern: String?): Double? {
-        // Try primary pattern first
-        primaryPattern?.let { pattern ->
-            extractAmountUsingPattern(body, pattern)?.let { return it }
+    // Old template-based SMS parsing methods removed - now using content-first parsing via SmsParserService
+
+    // Initialize default tracking data if onboarding data is missing
+    private suspend fun initializeDefaultTrackingDataIfNeeded() {
+        // Check if we have any tracking data
+        val smsTemplates = onboardingDao.getAllSmsTemplates()
+        val trackedApps = onboardingDao.getAllTrackedApps()
+        val trackedFolders = onboardingDao.getAllTrackedFolders()
+
+        // If all tracking lists are empty, initialize with defaults
+        if (smsTemplates.isEmpty() && trackedApps.isEmpty() && trackedFolders.isEmpty()) {
+            // Initialize default SMS template for MPESA
+            onboardingDao.insertSmsTemplate(
+                SmsTemplate(
+                    originalMessage = "Confirmed. Ksh100.00 sent to JOHN DOE 0712345678. Transaction cost, Ksh0.00. Account balance is Ksh2,500.00",
+                    sender = "MPESA",
+                    amountPattern = """Ksh([\d,]+\.\d{2})""",
+                    recipientPattern = """sent to ([^0-9]+)""",
+                    sourcePattern = null,
+                    balancePattern = """Account balance is Ksh([\d,]+\.\d{2})""",
+                    transactionType = TransactionType.EXPENSE,
+                    defaultDebitAccount = "Mobile Money",
+                    defaultCreditAccount = "General Expenses",
+                    isActive = true
+                )
+            )
+
+            // Initialize default tracked apps
+            val defaultApps = listOf(
+                "com.whatsapp" to "WhatsApp",
+                "com.instagram.android" to "Instagram",
+                "com.facebook.katana" to "Facebook",
+                "com.twitter.android" to "Twitter",
+                "com.google.android.youtube" to "YouTube",
+                "com.spotify.music" to "Spotify",
+                "com.netflix.mediaclient" to "Netflix",
+                "com.android.chrome" to "Chrome",
+                "com.microsoft.office.outlook" to "Outlook",
+                "com.slack" to "Slack"
+            )
+
+            defaultApps.forEach { (packageName, appName) ->
+                onboardingDao.insertTrackedApp(
+                    TrackedApp(
+                        packageName = packageName,
+                        appName = appName,
+                        isSelected = true
+                    )
+                )
+            }
+
+            // Initialize default tracked folders
+            val defaultFolders = listOf(
+                "/Pictures/Instagram" to "Instagram",
+                "/Pictures/Screenshots" to "Screenshots",
+                "/Download" to "Downloads",
+                "/Pictures/WhatsApp Images" to "WhatsApp Images",
+                "/DCIM/Camera" to "Camera"
+            )
+
+            defaultFolders.forEach { (path, displayName) ->
+                onboardingDao.insertTrackedFolder(
+                    TrackedFolder(
+                        folderPath = path,
+                        displayName = displayName,
+                        isSelected = true
+                    )
+                )
+            }
         }
-
-        // Fallback patterns for common UGX/USh formats
-        val fallbackPatterns = listOf(
-            "UGX\\s*([\\d,]+\\.?\\d*)",      // UGX 30,000 or UGX30000.00
-            "USh\\s*([\\d,]+\\.?\\d*)",      // USh 30,000
-            "([\\d,]+)\\s*UGX",              // 30,000 UGX or 30000 UGX
-            "UGX([\\d,]+)",                  // UGX30000 (no space)
-            "Ksh\\s*([\\d,]+\\.?\\d*)",      // Ksh (MPESA format)
-            "([\\d,]+\\.\\d{2})\\s*transaction" // Amount before "transaction" word
-        )
-
-        for (pattern in fallbackPatterns) {
-            extractAmountUsingPattern(body, pattern)?.let { return it }
-        }
-
-        return null
     }
 
-    private fun extractAmountUsingPattern(body: String, pattern: String): Double? {
-        try {
-            val regex = java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE)
-            val matcher = regex.matcher(body)
-            if (matcher.find()) {
-                // Try to extract amount from groups
-                for (i in matcher.groupCount() downTo 1) {
-                    val group = matcher.group(i)
-                    val cleanedAmount = group?.replace(",", "")?.replace(" ", "")
-                    val amount = cleanedAmount?.toDoubleOrNull()
-                    if (amount != null && amount > 0) {
-                        return amount
-                    }
+    // Get transactions for display with account details
+    suspend fun getTransactionsForPeriod(startDate: Long, endDate: Long): List<TransactionDisplay> {
+        val journalEntries = db.journalEntryDao().getJournalEntriesForPeriod(startDate, endDate)
+
+        return journalEntries.mapNotNull { entry ->
+            val debitAccount = db.accountDao().getAccountById(entry.debitAccountId)
+            val creditAccount = db.accountDao().getAccountById(entry.creditAccountId)
+
+            if (debitAccount != null && creditAccount != null) {
+                // Determine transaction type based on account types
+                val transactionType = when {
+                    debitAccount.accountType == AccountType.EXPENSE ->
+                        TransactionType.EXPENSE
+                    creditAccount.accountType == AccountType.INCOME ->
+                        TransactionType.INCOME
+                    else ->
+                        TransactionType.TRANSFER
                 }
-            }
-        } catch (e: Exception) {
-            // Silently handle regex errors
-        }
-        return null
-    }
 
-    // Deprecated: Use extractAmountWithFallback instead
-    private fun extractAmountUsingTemplate(body: String, pattern: String?): Double? {
-        return extractAmountWithFallback(body, pattern)
-    }
-
-    private fun extractDescription(body: String, template: com.ash.mindfulmetrics.data.model.SmsTemplate): String {
-        // Try to extract recipient if pattern exists
-        val recipient = template.recipientPattern?.let { pattern ->
-            try {
-                val regex = java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE)
-                val matcher = regex.matcher(body)
-                if (matcher.find() && matcher.groupCount() > 0) {
-                    matcher.group(1)
-                } else null
-            } catch (e: Exception) {
-                null
+                TransactionDisplay(
+                    id = entry.id,
+                    amount = entry.amount,
+                    description = entry.description,
+                    transactionDate = entry.transactionDate,
+                    transactionType = transactionType,
+                    debitAccountName = debitAccount.name,
+                    creditAccountName = creditAccount.name,
+                    sourceTransactionId = entry.sourceTransactionId
+                )
+            } else {
+                null // Skip entries with missing accounts
             }
         }
-
-        // Try to extract source/method if pattern exists
-        val source = template.sourcePattern?.let { pattern ->
-            try {
-                val regex = java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE)
-                val matcher = regex.matcher(body)
-                if (matcher.find() && matcher.groupCount() > 0) {
-                    matcher.group(1)
-                } else null
-            } catch (e: Exception) {
-                null
-            }
-        }
-
-        // Build description from extracted parts
-        val parts = listOfNotNull(recipient, source).filter { it.isNotBlank() }
-        return if (parts.isNotEmpty()) {
-            parts.joinToString(" - ")
-        } else {
-            // Fallback to transaction type description
-            "${template.transactionType.name.lowercase()} transaction from ${template.sender}"
-        }
     }
-
-    private fun looksLikeFinancialMessage(body: String): Boolean {
-        val financialKeywords = listOf(
-            "ugx", "ush", "ksh", // Currency
-            "withdrawn", "paid", "sent", "received", "deposit", "cash", // Transaction types
-            "balance", "bal", "fee", "charge", "tax", // Financial terms
-            "tid", "transaction id", "ref", // Transaction identifiers
-            "mobile money", "mtn", "airtel", "bank", "momo" // Providers
-        )
-
-        val bodyLower = body.lowercase()
-        return financialKeywords.any { bodyLower.contains(it) }
-    }
-
-    private fun isPromotionalMessage(body: String): Boolean {
-        val lower = body.lowercase()
-        val promoKeywords = listOf(
-            // OTP and verification codes
-            "enter the following code", "otp", "verification code", "login code",
-            "please enter", "security code", "confirm your",
-            // Promotional offers
-            "free mb", "free data", "data bonus", "bonus loaded",
-            "borrow up to", "loan of up to", "you can borrow",
-            "win ", "you've won", "prize", "offer", "% off",
-            "download", "invite", "dial *", "spin & win",
-            "do you want", "would you like", "get free",
-            // Card promotions
-            "global pay card", "why carry a card", "digital card",
-            "card is digital"
-        )
-
-        if (promoKeywords.any { lower.contains(it) }) return true
-
-        // Data promos without currency = promotional
-        val hasData = lower.contains("mb") || lower.contains("gb")
-        val hasCurrency = lower.contains("ugx") || lower.contains("ush")
-        return hasData && !hasCurrency
-    }
-
-    private fun isMatchingProvider(actualSender: String, templateSender: String): Boolean {
-        val senderLower = actualSender.lowercase()
-        val templateLower = templateSender.lowercase()
-
-        // Financial senders must match exactly or use known aliases
-        val financialAliases = mapOf(
-            "mtnmobmoney" to listOf("mtnmobmoney", "mtnmomo", "166"),
-            "airtelmoney" to listOf("airtelmoney", "185", "188"),
-            "stanchart" to listOf("stanchart", "scb", "standard chartered", "standard")
-        )
-
-        // Check if template is a known financial sender
-        financialAliases[templateLower]?.let { aliases ->
-            return aliases.any { senderLower == it }
-        }
-
-        // Exact match for other senders
-        return senderLower == templateLower
-    }
-
-    private fun isMessageSimilar(body: String, templateMessage: String): Boolean {
-        val templateWords = templateMessage.lowercase().split("\\s+".toRegex())
-        val bodyWords = body.lowercase().split("\\s+".toRegex())
-
-        val commonWords = templateWords.intersect(bodyWords.toSet())
-        return commonWords.size >= templateWords.size * 0.3 // 30% similarity threshold
-    }
-
-    // Note: determineTransactionType() removed - TransactionType is determined by:
-    // 1. SmsParserService auto-detection based on message content
-    // 2. SmsTemplate.transactionType configuration during onboarding
 
     private suspend fun countAndSaveNewImages() {
         val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
@@ -884,110 +758,5 @@ class DashboardRepository(private val context: Context, private val db: AppDatab
 
     suspend fun setCustomAppName(packageName: String, customName: String?) =
         appUsageService.setCustomAppName(packageName, customName)
-
-    // Initialize default tracking data if onboarding data is missing
-    private suspend fun initializeDefaultTrackingDataIfNeeded() {
-        // Check if we have any tracking data
-        val smsTemplates = onboardingDao.getAllSmsTemplates()
-        val trackedApps = onboardingDao.getAllTrackedApps()
-        val trackedFolders = onboardingDao.getAllTrackedFolders()
-
-        // If all tracking lists are empty, initialize with defaults
-        if (smsTemplates.isEmpty() && trackedApps.isEmpty() && trackedFolders.isEmpty()) {
-            // Initialize default SMS template for MPESA
-            onboardingDao.insertSmsTemplate(
-                SmsTemplate(
-                    originalMessage = "Confirmed. Ksh100.00 sent to JOHN DOE 0712345678. Transaction cost, Ksh0.00. Account balance is Ksh2,500.00",
-                    sender = "MPESA",
-                    amountPattern = """Ksh([\d,]+\.\d{2})""",
-                    recipientPattern = """sent to ([^0-9]+)""",
-                    sourcePattern = null,
-                    balancePattern = """Account balance is Ksh([\d,]+\.\d{2})""",
-                    transactionType = TransactionType.EXPENSE,
-                    defaultDebitAccount = "Mobile Money",
-                    defaultCreditAccount = "General Expenses",
-                    isActive = true
-                )
-            )
-
-            // Initialize default tracked apps
-            val defaultApps = listOf(
-                "com.whatsapp" to "WhatsApp",
-                "com.instagram.android" to "Instagram",
-                "com.facebook.katana" to "Facebook",
-                "com.twitter.android" to "Twitter",
-                "com.google.android.youtube" to "YouTube",
-                "com.spotify.music" to "Spotify",
-                "com.netflix.mediaclient" to "Netflix",
-                "com.android.chrome" to "Chrome",
-                "com.microsoft.office.outlook" to "Outlook",
-                "com.slack" to "Slack"
-            )
-
-            defaultApps.forEach { (packageName, appName) ->
-                onboardingDao.insertTrackedApp(
-                    TrackedApp(
-                        packageName = packageName,
-                        appName = appName,
-                        isSelected = true
-                    )
-                )
-            }
-
-            // Initialize default tracked folders
-            val defaultFolders = listOf(
-                "/Pictures/Instagram" to "Instagram",
-                "/Pictures/Screenshots" to "Screenshots",
-                "/Download" to "Downloads",
-                "/Pictures/WhatsApp Images" to "WhatsApp Images",
-                "/DCIM/Camera" to "Camera"
-            )
-
-            defaultFolders.forEach { (path, displayName) ->
-                onboardingDao.insertTrackedFolder(
-                    TrackedFolder(
-                        folderPath = path,
-                        displayName = displayName,
-                        isSelected = true
-                    )
-                )
-            }
-        }
-    }
-
-    // Get transactions for display with account details
-    suspend fun getTransactionsForPeriod(startDate: Long, endDate: Long): List<TransactionDisplay> {
-        val journalEntries = db.journalEntryDao().getJournalEntriesForPeriod(startDate, endDate)
-
-        return journalEntries.mapNotNull { entry ->
-            val debitAccount = db.accountDao().getAccountById(entry.debitAccountId)
-            val creditAccount = db.accountDao().getAccountById(entry.creditAccountId)
-
-            if (debitAccount != null && creditAccount != null) {
-                // Determine transaction type based on account types
-                val transactionType = when {
-                    debitAccount.accountType == AccountType.EXPENSE ->
-                        TransactionType.EXPENSE
-                    creditAccount.accountType == AccountType.INCOME ->
-                        TransactionType.INCOME
-                    else ->
-                        TransactionType.TRANSFER
-                }
-
-                TransactionDisplay(
-                    id = entry.id,
-                    amount = entry.amount,
-                    description = entry.description,
-                    transactionDate = entry.transactionDate,
-                    transactionType = transactionType,
-                    debitAccountName = debitAccount.name,
-                    creditAccountName = creditAccount.name,
-                    sourceTransactionId = entry.sourceTransactionId
-                )
-            } else {
-                null // Skip entries with missing accounts
-            }
-        }
-    }
 
 }

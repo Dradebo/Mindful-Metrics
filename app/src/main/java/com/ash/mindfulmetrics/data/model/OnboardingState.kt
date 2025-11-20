@@ -14,10 +14,40 @@ data class OnboardingState(
     val lastUpdated: Long = System.currentTimeMillis()
 )
 
+// Direction of money flow (separate from transaction type)
+enum class TransactionDirection {
+    INCOME,    // Money coming in
+    EXPENSE    // Money going out
+}
+
+// Specific transaction types as per SMS parsing specification
 enum class TransactionType {
-    INCOME,    // Money received (salary, payments to you, refunds)
-    EXPENSE,   // Money spent (purchases, transfers out, fees)
-    TRANSFER   // Asset to asset transfers (e.g., bank to mobile money)
+    // Expense types
+    PAYMENT,           // "You have paid UGX X to MERCHANT"
+    CASH_OUT,          // "You have withdrawn UGX X"
+    BILL_PAYMENT,      // Utility/bill payments
+    DONATE,            // Donations
+    VOICE_BUNDLE,      // Voice airtime purchases
+    INTERNET_BUNDLE,   // Data bundle purchases
+
+    // Income types
+    CASH_IN,           // "You have received UGX X from SENDER"
+
+    // Transfer types
+    MOMO_USER,         // MoMo user to user transfers
+    OTHER_NETWORKS,    // Cross-network transfers (MTN to Airtel, etc.)
+    MOMO_TO_BANK,      // Mobile money to bank transfers
+
+    // Fallback
+    UNKNOWN,           // Could not determine transaction type
+
+    // Legacy types for backward compatibility (deprecated)
+    @Deprecated("Use TransactionDirection.INCOME with specific type instead")
+    INCOME,
+    @Deprecated("Use TransactionDirection.EXPENSE with specific type instead")
+    EXPENSE,
+    @Deprecated("Use MOMO_TO_BANK or OTHER_NETWORKS instead")
+    TRANSFER
 }
 
 @Entity(tableName = "sms_templates")
